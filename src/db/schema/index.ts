@@ -35,8 +35,18 @@ export {
   remotePreferences,
   notificationFrequencies,
   themePreferences,
+  educationLevels,
+  companySizes,
+  employmentTypePreferences,
 } from './user-preferences';
-export type { RemotePreference, NotificationFrequency, ThemePreference } from './user-preferences';
+export type {
+  RemotePreference,
+  NotificationFrequency,
+  ThemePreference,
+  EducationLevel,
+  CompanySize,
+  EmploymentTypePreference,
+} from './user-preferences';
 
 // Tags
 export { tags, jobListingTags } from './tags';

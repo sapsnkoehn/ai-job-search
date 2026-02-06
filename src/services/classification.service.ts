@@ -1,19 +1,46 @@
 /**
  * AI Classification Service
  * Handles OpenAI-powered job listing classification and relevance scoring
+ * Uses two-stage classification: nano model for quick filtering, full model for detailed analysis
  */
 
 import OpenAI from 'openai';
 import { config } from '../config';
 import type { listings as listingsSchema } from '../db/schema/listings';
 import type { userPreferences as userPreferencesSchema } from '../db/schema/user-preferences';
+import type {
+  CompanySize,
+  EducationLevel,
+  EmploymentTypePreference,
+  RemotePreference,
+} from '../db/schema/user-preferences';
 
 // ============================================================================
 // Types
 // ============================================================================
 
 /**
- * Classification result for a single job listing
+ * Quick classification result from nano model (Stage 1)
+ */
+export interface QuickClassification {
+  relevant: boolean;
+  confidence: number; // 0.0 - 1.0
+  quickReason: string;
+}
+
+/**
+ * Full classification result from full model (Stage 2)
+ */
+export interface FullClassification {
+  score: number; // 0-100
+  matchReasons: string[];
+  concerns: string[];
+  suggestedTags: string[];
+  summary: string;
+}
+
+/**
+ * Combined classification result from two-stage process
  */
 export interface ClassificationResult {
   listingId: string;
@@ -22,10 +49,16 @@ export interface ClassificationResult {
   concerns: string[];
   suggestedTags: string[];
   summary: string;
+  /** Which stage produced the final result */
+  stage: 'nano' | 'full';
+  /** Nano model confidence (if nano was run) */
+  nanoConfidence?: number;
+  /** Which model was used for the final result */
+  modelUsed: string;
 }
 
 /**
- * Extended user preferences for classification
+ * Extended user preferences for classification (legacy compatibility)
  */
 export interface UserPreferencesInput {
   desiredRole?: string | null;
@@ -44,7 +77,21 @@ export interface UserPreferencesInput {
   minSalary?: number;
   // Company preferences (optional future extension)
   preferredCompanyTypes?: string[];
-  preferredCompanySizes?: ('startup' | 'small' | 'medium' | 'large' | 'enterprise')[];
+  preferredCompanySizes?: CompanySize[] | null;
+  // Extended profile fields for full classification
+  maxCommuteKm?: number | null;
+  willingToRelocate?: boolean | null;
+  educationLevel?: EducationLevel | null;
+  preferredIndustries?: string[] | null;
+  excludedCompanies?: string[] | null;
+  employmentTypes?: EmploymentTypePreference[] | null;
+  careerGoals?: string | null;
+  dealBreakers?: string[] | null;
+  niceToHaves?: string[] | null;
+  // Classifier settings
+  nanoModel?: string | null;
+  fullModel?: string | null;
+  nanoThreshold?: number | null;
 }
 
 /**
@@ -66,10 +113,19 @@ export interface ListingInput {
 }
 
 /**
- * OpenAI response structure for classification
+ * OpenAI response structure for quick classification
  */
-interface OpenAIClassificationResponse {
-  relevanceScore: number;
+interface OpenAIQuickResponse {
+  relevant: boolean;
+  confidence: number;
+  reason: string;
+}
+
+/**
+ * OpenAI response structure for full classification
+ */
+interface OpenAIFullResponse {
+  score: number;
   matchReasons: string[];
   concerns: string[];
   suggestedTags: string[];
@@ -90,13 +146,30 @@ export interface BatchClassificationOptions {
   retryDelayMs?: number;
 }
 
+/**
+ * Two-stage classification options
+ */
+export interface TwoStageOptions extends BatchClassificationOptions {
+  /** Nano model confidence threshold (0.0-1.0). Jobs below this are filtered out. Default: 0.5 */
+  nanoThreshold?: number;
+  /** Override nano model name */
+  nanoModel?: string;
+  /** Override full model name */
+  fullModel?: string;
+  /** Skip nano stage and run full classification on all listings */
+  skipNanoStage?: boolean;
+}
+
 // ============================================================================
 // Constants
 // ============================================================================
 
-const DEFAULT_MODEL = 'gpt-4o-mini';
+const DEFAULT_NANO_MODEL = 'gpt-4.1-nano';
+const DEFAULT_FULL_MODEL = 'gpt-4.1';
 const DEFAULT_TEMPERATURE = 0.3; // Lower temperature for more consistent results
-const DEFAULT_MAX_TOKENS = 1000;
+const DEFAULT_NANO_MAX_TOKENS = 200;
+const DEFAULT_FULL_MAX_TOKENS = 1000;
+const DEFAULT_NANO_THRESHOLD = 0.5;
 
 const DEFAULT_BATCH_OPTIONS: Required<BatchClassificationOptions> = {
   concurrency: 3,
@@ -111,7 +184,7 @@ const DEFAULT_BATCH_OPTIONS: Required<BatchClassificationOptions> = {
 
 /**
  * Classification Service
- * Handles all AI-powered job classification operations
+ * Handles all AI-powered job classification operations with two-stage classification
  */
 export class ClassificationService {
   private openai: OpenAI | null = null;
@@ -149,19 +222,222 @@ export class ClassificationService {
     return this.openai !== null;
   }
 
-  /**
-   * Build the system prompt for classification
-   */
-  private buildSystemPrompt(): string {
-    return `You are an expert job matching assistant that analyzes job listings against user preferences.
-Your task is to evaluate how well a job listing matches a candidate's profile and preferences.
+  // ============================================================================
+  // Stage 1: Nano (Quick Filter) Classification
+  // ============================================================================
 
-You must respond with a JSON object containing:
-- relevanceScore: A number from 0-100 indicating how well the job matches (100 = perfect match)
-- matchReasons: An array of 2-5 specific reasons why this job is a good match
-- concerns: An array of 0-3 potential concerns or mismatches
-- suggestedTags: An array of 2-4 relevant tags for categorization (e.g., "remote", "senior-level", "startup", "high-salary")
-- summary: A 2-3 sentence summary of the job and its fit for the candidate
+  /**
+   * Build the system prompt for nano (quick filter) classification
+   */
+  private buildNanoSystemPrompt(preferences: UserPreferencesInput): string {
+    const desiredRole = preferences.desiredRole || 'any software role';
+    const skills = preferences.skills?.join(', ') || 'general programming skills';
+    const location = preferences.preferredLocation || 'any location';
+    const remoteMap: Record<string, string> = {
+      remote: 'Remote only',
+      hybrid: 'Hybrid or remote',
+      onsite: 'On-site preferred',
+      any: 'Flexible',
+    };
+    const remotePref = remoteMap[preferences.remotePreference || 'any'] || 'Flexible';
+
+    return `You are a job relevance filter. Given a job listing and candidate profile, quickly determine if this job is potentially relevant.
+
+Candidate seeks: ${desiredRole}
+Key skills: ${skills}
+Location: ${location}
+Remote: ${remotePref}
+
+Respond with JSON: { "relevant": boolean, "confidence": 0.0-1.0, "reason": "brief reason" }
+
+Be efficient. Mark as relevant (true) if there's reasonable potential fit. Only mark irrelevant (false) if clearly mismatched.`;
+  }
+
+  /**
+   * Build the user prompt for nano classification
+   */
+  private buildNanoUserPrompt(listing: ListingInput): string {
+    const parts: string[] = [
+      `Title: ${listing.title}`,
+      `Company: ${listing.company}`,
+    ];
+
+    if (listing.location) parts.push(`Location: ${listing.location}`);
+    if (listing.isRemote) parts.push('Remote: Yes');
+    if (listing.employmentType) parts.push(`Type: ${listing.employmentType}`);
+
+    // Only include a short snippet of description for nano
+    if (listing.description) {
+      const snippet = listing.description.substring(0, 500).trim();
+      parts.push(`Description snippet: ${snippet}...`);
+    }
+
+    return parts.join('\n');
+  }
+
+  /**
+   * Perform quick (nano) classification on a single listing
+   * Stage 1: Fast, cheap initial relevance check
+   */
+  async classifyQuick(
+    listing: ListingInput,
+    preferences: UserPreferencesInput,
+    modelOverride?: string
+  ): Promise<QuickClassification> {
+    this.initialize();
+
+    const model = modelOverride || preferences.nanoModel || DEFAULT_NANO_MODEL;
+
+    // If OpenAI is not available, use fallback
+    if (!this.openai) {
+      return this.createQuickFallback(listing, preferences);
+    }
+
+    try {
+      const response = await this.openai.chat.completions.create({
+        model,
+        temperature: DEFAULT_TEMPERATURE,
+        max_tokens: DEFAULT_NANO_MAX_TOKENS,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content: this.buildNanoSystemPrompt(preferences),
+          },
+          {
+            role: 'user',
+            content: this.buildNanoUserPrompt(listing),
+          },
+        ],
+      });
+
+      const content = response.choices[0]?.message?.content;
+      if (!content) {
+        throw new Error('Empty response from OpenAI');
+      }
+
+      return this.parseQuickResponse(content);
+    } catch (error) {
+      if (error instanceof OpenAI.APIError) {
+        console.error(`[ClassificationService] OpenAI API error in nano classification:`, {
+          status: error.status,
+          message: error.message,
+        });
+
+        if (error.status === 429) {
+          throw new RateLimitError('OpenAI rate limit exceeded', error.headers?.['retry-after']);
+        }
+
+        if (error.status === 401 || error.status === 403) {
+          return this.createQuickFallback(listing, preferences);
+        }
+      }
+
+      throw error;
+    }
+  }
+
+  /**
+   * Parse nano classification response
+   */
+  private parseQuickResponse(content: string): QuickClassification {
+    try {
+      let jsonStr = content;
+      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
+      if (jsonMatch) {
+        jsonStr = jsonMatch[1].trim();
+      }
+
+      const parsed = JSON.parse(jsonStr) as OpenAIQuickResponse;
+
+      return {
+        relevant: Boolean(parsed.relevant),
+        confidence: Math.max(0, Math.min(1, parsed.confidence ?? 0.5)),
+        quickReason: typeof parsed.reason === 'string' ? parsed.reason : 'No reason provided',
+      };
+    } catch {
+      // Default to relevant on parse error to avoid false negatives
+      return {
+        relevant: true,
+        confidence: 0.5,
+        quickReason: 'Parse error - defaulting to relevant',
+      };
+    }
+  }
+
+  /**
+   * Create a fallback quick classification using keyword matching
+   */
+  private createQuickFallback(
+    listing: ListingInput,
+    preferences: UserPreferencesInput
+  ): QuickClassification {
+    let score = 0.5; // Base confidence
+    const reasons: string[] = [];
+
+    const textToSearch = `${listing.title} ${listing.company} ${listing.description ?? ''}`.toLowerCase();
+
+    // Check desired role
+    if (preferences.desiredRole) {
+      if (textToSearch.includes(preferences.desiredRole.toLowerCase())) {
+        score += 0.2;
+        reasons.push('role match');
+      }
+    }
+
+    // Check skills
+    if (preferences.skills?.length) {
+      const matchingSkills = preferences.skills.filter((s) =>
+        textToSearch.includes(s.toLowerCase())
+      );
+      const skillRatio = matchingSkills.length / preferences.skills.length;
+      score += skillRatio * 0.2;
+      if (matchingSkills.length > 0) {
+        reasons.push(`${matchingSkills.length} skill(s) match`);
+      }
+    }
+
+    // Check remote preference
+    if (preferences.remotePreference === 'remote' && listing.isRemote) {
+      score += 0.1;
+      reasons.push('remote available');
+    }
+
+    // Check location
+    if (preferences.preferredLocation && listing.location) {
+      if (listing.location.toLowerCase().includes(preferences.preferredLocation.toLowerCase())) {
+        score += 0.1;
+        reasons.push('location match');
+      }
+    }
+
+    score = Math.min(1, score);
+
+    return {
+      relevant: score >= 0.4,
+      confidence: score,
+      quickReason: reasons.length > 0 ? reasons.join(', ') : 'basic keyword analysis',
+    };
+  }
+
+  // ============================================================================
+  // Stage 2: Full Classification
+  // ============================================================================
+
+  /**
+   * Build the comprehensive system prompt for full classification
+   */
+  private buildFullSystemPrompt(): string {
+    return `You are a job matching expert. Analyze this job listing against the candidate's complete profile.
+
+Analyze and respond with JSON:
+{
+  "score": 0-100,
+  "matchReasons": ["reason1", "reason2"],
+  "concerns": ["concern1"],
+  "suggestedTags": ["tag1", "tag2"],
+  "summary": "2-3 sentence summary"
+}
 
 Scoring Guidelines:
 - 90-100: Excellent match - meets most/all criteria, highly recommended
@@ -170,86 +446,104 @@ Scoring Guidelines:
 - 30-49: Weak match - limited alignment with preferences
 - 0-29: Poor match - does not align with candidate's goals
 
-Consider these factors in order of importance:
+Consider factors in order of importance:
 1. Job title/role alignment with desired position
 2. Required skills match
 3. Location and remote work preferences
 4. Salary range alignment
 5. Experience level match
 6. Company type/industry fit
+7. Deal breakers and nice-to-haves
 
-Be concise and specific in your analysis. Focus on actionable insights.`;
+Provide 2-5 specific match reasons and 0-3 concerns. Be concise and actionable.`;
   }
 
   /**
-   * Build the user prompt for a specific listing and preferences
+   * Build the comprehensive user prompt for full classification
    */
-  private buildUserPrompt(listing: ListingInput, preferences: UserPreferencesInput): string {
-    // Build user profile section
+  private buildFullUserPrompt(listing: ListingInput, preferences: UserPreferencesInput): string {
+    // Build comprehensive profile section
     const profileParts: string[] = [];
 
     if (preferences.desiredRole) {
-      profileParts.push(`Desired Role: ${preferences.desiredRole}`);
+      profileParts.push(`- Desired Role: ${preferences.desiredRole}`);
     }
 
     if (preferences.desiredTitles?.length) {
-      profileParts.push(`Target Titles: ${preferences.desiredTitles.join(', ')}`);
+      profileParts.push(`- Target Titles: ${preferences.desiredTitles.join(', ')}`);
     }
 
     if (preferences.skills?.length) {
-      profileParts.push(`Skills: ${preferences.skills.join(', ')}`);
+      profileParts.push(`- Skills: ${preferences.skills.join(', ')}`);
     }
 
     if (preferences.yearsExperience !== null && preferences.yearsExperience !== undefined) {
-      profileParts.push(`Years of Experience: ${preferences.yearsExperience}`);
+      profileParts.push(`- Experience: ${preferences.yearsExperience} years`);
+    }
+
+    if (preferences.educationLevel) {
+      profileParts.push(`- Education: ${preferences.educationLevel}`);
     }
 
     if (preferences.preferredLocation) {
-      profileParts.push(`Preferred Location: ${preferences.preferredLocation}`);
-    }
-
-    if (preferences.preferredLocations?.length) {
-      profileParts.push(`Acceptable Locations: ${preferences.preferredLocations.join(', ')}`);
+      const commuteStr = preferences.maxCommuteKm
+        ? ` (max commute: ${preferences.maxCommuteKm}km)`
+        : '';
+      profileParts.push(`- Location: ${preferences.preferredLocation}${commuteStr}`);
     }
 
     if (preferences.remotePreference && preferences.remotePreference !== 'any') {
-      const remoteMap = {
-        remote: 'Remote work strongly preferred',
-        hybrid: 'Hybrid work preferred',
-        onsite: 'On-site work preferred',
+      const remoteMap: Record<string, string> = {
+        remote: 'Remote only',
+        hybrid: 'Hybrid preferred',
+        onsite: 'On-site preferred',
       };
-      profileParts.push(
-        `Remote Preference: ${remoteMap[preferences.remotePreference] || preferences.remotePreference}`
-      );
+      profileParts.push(`- Remote Preference: ${remoteMap[preferences.remotePreference]}`);
+    }
+
+    if (preferences.willingToRelocate !== null && preferences.willingToRelocate !== undefined) {
+      profileParts.push(`- Willing to Relocate: ${preferences.willingToRelocate ? 'Yes' : 'No'}`);
     }
 
     if (preferences.salaryExpectationMin || preferences.salaryExpectationMax) {
       const currency = preferences.salaryCurrency || 'EUR';
       if (preferences.salaryExpectationMin && preferences.salaryExpectationMax) {
         profileParts.push(
-          `Salary Expectation: ${currency} ${preferences.salaryExpectationMin.toLocaleString()} - ${preferences.salaryExpectationMax.toLocaleString()}`
+          `- Salary Range: ${currency} ${preferences.salaryExpectationMin.toLocaleString()} - ${preferences.salaryExpectationMax.toLocaleString()}`
         );
       } else if (preferences.salaryExpectationMin) {
         profileParts.push(
-          `Minimum Salary: ${currency} ${preferences.salaryExpectationMin.toLocaleString()}+`
+          `- Minimum Salary: ${currency} ${preferences.salaryExpectationMin.toLocaleString()}+`
         );
       }
     }
 
-    if (preferences.keywords?.length) {
-      profileParts.push(`Preferred Keywords: ${preferences.keywords.join(', ')}`);
-    }
-
-    if (preferences.excludeKeywords?.length) {
-      profileParts.push(`Keywords to Avoid: ${preferences.excludeKeywords.join(', ')}`);
-    }
-
-    if (preferences.preferredCompanyTypes?.length) {
-      profileParts.push(`Preferred Company Types: ${preferences.preferredCompanyTypes.join(', ')}`);
-    }
-
     if (preferences.preferredCompanySizes?.length) {
-      profileParts.push(`Preferred Company Sizes: ${preferences.preferredCompanySizes.join(', ')}`);
+      profileParts.push(`- Company Size: ${preferences.preferredCompanySizes.join(', ')}`);
+    }
+
+    if (preferences.preferredIndustries?.length) {
+      profileParts.push(`- Industries: ${preferences.preferredIndustries.join(', ')}`);
+    }
+
+    if (preferences.excludedCompanies?.length) {
+      profileParts.push(`- Excluded Companies: ${preferences.excludedCompanies.join(', ')}`);
+    }
+
+    if (preferences.employmentTypes?.length) {
+      profileParts.push(`- Employment Types: ${preferences.employmentTypes.join(', ')}`);
+    }
+
+    if (preferences.careerGoals) {
+      profileParts.push(`- Career Goals: ${preferences.careerGoals}`);
+    }
+
+    if (preferences.dealBreakers?.length) {
+      profileParts.push(`- Deal Breakers: ${preferences.dealBreakers.join(', ')}`);
+    }
+
+    if (preferences.niceToHaves?.length) {
+      profileParts.push(`- Nice to Haves: ${preferences.niceToHaves.join(', ')}`);
     }
 
     // Build job listing section
@@ -298,107 +592,47 @@ Be concise and specific in your analysis. Focus on actionable insights.`;
       listingParts.push(`\nDescription:\n${truncatedDesc}`);
     }
 
-    return `## Candidate Profile
+    return `CANDIDATE PROFILE:
 ${profileParts.length > 0 ? profileParts.join('\n') : 'No specific preferences provided'}
 
-## Job Listing
+JOB LISTING:
 ${listingParts.join('\n')}
 
 Analyze this job listing against the candidate profile and provide your assessment in JSON format.`;
   }
 
   /**
-   * Parse and validate the OpenAI response
+   * Perform full classification on a single listing
+   * Stage 2: Comprehensive analysis with full profile
    */
-  private parseResponse(content: string, listingId: string): ClassificationResult {
-    try {
-      // Try to extract JSON from the response (handle markdown code blocks)
-      let jsonStr = content;
-
-      // Check for markdown code blocks
-      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
-      if (jsonMatch) {
-        jsonStr = jsonMatch[1].trim();
-      }
-
-      const parsed = JSON.parse(jsonStr) as OpenAIClassificationResponse;
-
-      // Validate and clamp relevance score
-      const relevanceScore = Math.max(0, Math.min(100, Math.round(parsed.relevanceScore ?? 50)));
-
-      // Validate arrays
-      const matchReasons = Array.isArray(parsed.matchReasons)
-        ? parsed.matchReasons.filter((r): r is string => typeof r === 'string').slice(0, 5)
-        : [];
-
-      const concerns = Array.isArray(parsed.concerns)
-        ? parsed.concerns.filter((c): c is string => typeof c === 'string').slice(0, 3)
-        : [];
-
-      const suggestedTags = Array.isArray(parsed.suggestedTags)
-        ? parsed.suggestedTags.filter((t): t is string => typeof t === 'string').slice(0, 4)
-        : [];
-
-      // Validate summary
-      const summary =
-        typeof parsed.summary === 'string' && parsed.summary.length > 0
-          ? parsed.summary.substring(0, 500)
-          : 'No summary available';
-
-      return {
-        listingId,
-        relevanceScore,
-        matchReasons,
-        concerns,
-        suggestedTags,
-        summary,
-      };
-    } catch (error) {
-      console.error(
-        `[ClassificationService] Failed to parse OpenAI response for listing ${listingId}:`,
-        error
-      );
-
-      // Return a default result on parse failure
-      return {
-        listingId,
-        relevanceScore: 50,
-        matchReasons: ['Unable to analyze - using default score'],
-        concerns: ['AI analysis failed'],
-        suggestedTags: [],
-        summary: 'Classification analysis failed. Please review manually.',
-      };
-    }
-  }
-
-  /**
-   * Classify a single job listing
-   */
-  async classifyListing(
+  async classifyFull(
     listing: ListingInput,
-    preferences: UserPreferencesInput
-  ): Promise<ClassificationResult> {
+    preferences: UserPreferencesInput,
+    modelOverride?: string
+  ): Promise<FullClassification> {
     this.initialize();
 
-    // If OpenAI is not available, return a basic classification
+    const model = modelOverride || preferences.fullModel || DEFAULT_FULL_MODEL;
+
+    // If OpenAI is not available, use fallback
     if (!this.openai) {
-      return this.createFallbackClassification(listing, preferences);
+      return this.createFullFallback(listing, preferences);
     }
 
     try {
       const response = await this.openai.chat.completions.create({
-        model: DEFAULT_MODEL,
+        model,
         temperature: DEFAULT_TEMPERATURE,
-        max_tokens: DEFAULT_MAX_TOKENS,
+        max_tokens: DEFAULT_FULL_MAX_TOKENS,
         response_format: { type: 'json_object' },
         messages: [
           {
             role: 'system',
-            content: this.buildSystemPrompt(),
+            content: this.buildFullSystemPrompt(),
           },
           {
             role: 'user',
-            content: this.buildUserPrompt(listing, preferences),
+            content: this.buildFullUserPrompt(listing, preferences),
           },
         ],
       });
@@ -408,29 +642,21 @@ Analyze this job listing against the candidate profile and provide your assessme
         throw new Error('Empty response from OpenAI');
       }
 
-      return this.parseResponse(content, listing.id);
+      return this.parseFullResponse(content);
     } catch (error) {
-      // Handle specific OpenAI errors
       if (error instanceof OpenAI.APIError) {
-        console.error(`[ClassificationService] OpenAI API error for listing ${listing.id}:`, {
+        console.error(`[ClassificationService] OpenAI API error in full classification:`, {
           status: error.status,
           message: error.message,
-          code: error.code,
         });
 
-        // Handle rate limiting
         if (error.status === 429) {
           throw new RateLimitError('OpenAI rate limit exceeded', error.headers?.['retry-after']);
         }
 
-        // Handle authentication errors - return fallback instead of throwing
         if (error.status === 401 || error.status === 403) {
-          console.warn('[ClassificationService] Authentication failed, using fallback classification');
-          return this.createFallbackClassification(listing, preferences);
+          return this.createFullFallback(listing, preferences);
         }
-
-        // Handle other API errors
-        throw new ClassificationError(`OpenAI API error: ${error.message}`, listing.id);
       }
 
       throw error;
@@ -438,112 +664,52 @@ Analyze this job listing against the candidate profile and provide your assessme
   }
 
   /**
-   * Classify a single listing with retry logic
+   * Parse full classification response
    */
-  async classifyWithRetry(
-    listing: ListingInput,
-    preferences: UserPreferencesInput,
-    maxRetries = 3,
-    retryDelayMs = 1000
-  ): Promise<ClassificationResult> {
-    let lastError: Error | null = null;
-
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      try {
-        return await this.classifyListing(listing, preferences);
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-
-        // Don't retry on certain errors
-        if (error instanceof ClassificationError) {
-          // Parse errors shouldn't be retried
-          throw error;
-        }
-
-        console.warn(
-          `[ClassificationService] Classification attempt ${attempt}/${maxRetries} failed for listing ${listing.id}:`,
-          lastError.message
-        );
-
-        // Handle rate limiting with exponential backoff
-        if (error instanceof RateLimitError) {
-          const waitTime = error.retryAfter
-            ? Number.parseInt(error.retryAfter, 10) * 1000
-            : retryDelayMs * 2 ** (attempt - 1);
-          console.log(`[ClassificationService] Rate limited, waiting ${waitTime}ms before retry`);
-          await this.sleep(waitTime);
-          continue;
-        }
-
-        // Standard exponential backoff
-        if (attempt < maxRetries) {
-          const backoffTime = retryDelayMs * 2 ** (attempt - 1);
-          await this.sleep(backoffTime);
-        }
+  private parseFullResponse(content: string): FullClassification {
+    try {
+      let jsonStr = content;
+      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
+      if (jsonMatch) {
+        jsonStr = jsonMatch[1].trim();
       }
-    }
 
-    // All retries exhausted - return fallback
-    console.error(`[ClassificationService] All retries exhausted for listing ${listing.id}`);
-    return this.createFallbackClassification(listing, preferences);
+      const parsed = JSON.parse(jsonStr) as OpenAIFullResponse;
+
+      return {
+        score: Math.max(0, Math.min(100, Math.round(parsed.score ?? 50))),
+        matchReasons: Array.isArray(parsed.matchReasons)
+          ? parsed.matchReasons.filter((r): r is string => typeof r === 'string').slice(0, 5)
+          : [],
+        concerns: Array.isArray(parsed.concerns)
+          ? parsed.concerns.filter((c): c is string => typeof c === 'string').slice(0, 3)
+          : [],
+        suggestedTags: Array.isArray(parsed.suggestedTags)
+          ? parsed.suggestedTags.filter((t): t is string => typeof t === 'string').slice(0, 4)
+          : [],
+        summary:
+          typeof parsed.summary === 'string' && parsed.summary.length > 0
+            ? parsed.summary.substring(0, 500)
+            : 'No summary available',
+      };
+    } catch {
+      return {
+        score: 50,
+        matchReasons: ['Unable to analyze - using default score'],
+        concerns: ['AI analysis failed'],
+        suggestedTags: [],
+        summary: 'Classification analysis failed. Please review manually.',
+      };
+    }
   }
 
   /**
-   * Classify multiple listings in batch
+   * Create a fallback full classification using keyword matching
    */
-  async classifyBatch(
-    listings: ListingInput[],
-    preferences: UserPreferencesInput,
-    options: BatchClassificationOptions = {}
-  ): Promise<ClassificationResult[]> {
-    const opts = { ...DEFAULT_BATCH_OPTIONS, ...options };
-    const results: ClassificationResult[] = [];
-
-    console.log(
-      `[ClassificationService] Starting batch classification of ${listings.length} listings`
-    );
-
-    // Process listings with controlled concurrency
-    const chunks = this.chunkArray(listings, opts.concurrency);
-
-    for (const chunk of chunks) {
-      const chunkPromises = chunk.map(async (listing) => {
-        try {
-          return await this.classifyWithRetry(
-            listing,
-            preferences,
-            opts.maxRetries,
-            opts.retryDelayMs
-          );
-        } catch (error) {
-          console.error(`[ClassificationService] Failed to classify listing ${listing.id}:`, error);
-          return this.createFallbackClassification(listing, preferences);
-        }
-      });
-
-      const chunkResults = await Promise.all(chunkPromises);
-      results.push(...chunkResults);
-
-      // Add delay between chunks to avoid rate limiting
-      if (opts.delayMs > 0 && chunks.indexOf(chunk) < chunks.length - 1) {
-        await this.sleep(opts.delayMs);
-      }
-    }
-
-    console.log(
-      `[ClassificationService] Batch classification complete: ${results.length} listings processed`
-    );
-    return results;
-  }
-
-  /**
-   * Create a fallback classification using simple keyword matching
-   * Used when OpenAI is unavailable or fails
-   */
-  private createFallbackClassification(
+  private createFullFallback(
     listing: ListingInput,
     preferences: UserPreferencesInput
-  ): ClassificationResult {
+  ): FullClassification {
     let score = 50; // Base score
     const matchReasons: string[] = [];
     const concerns: string[] = [];
@@ -605,6 +771,27 @@ Analyze this job listing against the candidate profile and provide your assessme
       }
     }
 
+    // Check excluded companies
+    if (preferences.excludedCompanies?.length) {
+      const companyLower = listing.company.toLowerCase();
+      for (const excluded of preferences.excludedCompanies) {
+        if (companyLower.includes(excluded.toLowerCase())) {
+          score -= 30;
+          concerns.push(`Excluded company: ${excluded}`);
+        }
+      }
+    }
+
+    // Check deal breakers
+    if (preferences.dealBreakers?.length) {
+      for (const dealBreaker of preferences.dealBreakers) {
+        if (textToSearch.includes(dealBreaker.toLowerCase())) {
+          score -= 20;
+          concerns.push(`Contains deal breaker: ${dealBreaker}`);
+        }
+      }
+    }
+
     // Check remote preference
     if (preferences.remotePreference === 'remote' && listing.isRemote) {
       score += 10;
@@ -647,7 +834,7 @@ Analyze this job listing against the candidate profile and provide your assessme
       suggestedTags.push(listing.employmentType);
     }
 
-    // Ensure at least one match reason or concern
+    // Ensure at least one match reason
     if (matchReasons.length === 0) {
       matchReasons.push('Basic job listing - review required');
     }
@@ -661,14 +848,258 @@ Analyze this job listing against the candidate profile and provide your assessme
       : `${listing.title} position at ${listing.company}. Review the full listing for details.`;
 
     return {
-      listingId: listing.id,
-      relevanceScore: score,
+      score,
       matchReasons,
       concerns,
-      suggestedTags: [...new Set(suggestedTags)].slice(0, 4), // Remove duplicates
+      suggestedTags: [...new Set(suggestedTags)].slice(0, 4),
       summary,
     };
   }
+
+  // ============================================================================
+  // Two-Stage Classification
+  // ============================================================================
+
+  /**
+   * Perform two-stage classification on a single listing
+   * Stage 1: Quick nano classification to filter out irrelevant jobs
+   * Stage 2: Full classification only on jobs that pass Stage 1
+   */
+  async classifyTwoStage(
+    listing: ListingInput,
+    preferences: UserPreferencesInput,
+    options: TwoStageOptions = {}
+  ): Promise<ClassificationResult> {
+    const threshold = options.nanoThreshold ?? preferences.nanoThreshold ?? DEFAULT_NANO_THRESHOLD;
+    const nanoModel = options.nanoModel ?? preferences.nanoModel ?? DEFAULT_NANO_MODEL;
+    const fullModel = options.fullModel ?? preferences.fullModel ?? DEFAULT_FULL_MODEL;
+
+    // Stage 1: Quick classification (unless skipped)
+    if (!options.skipNanoStage) {
+      try {
+        const quickResult = await this.classifyQuick(listing, preferences, nanoModel);
+
+        // If not relevant or low confidence, return early with nano result
+        if (!quickResult.relevant || quickResult.confidence < threshold) {
+          return {
+            listingId: listing.id,
+            relevanceScore: Math.round(quickResult.confidence * 40), // Scale to 0-40 for filtered jobs
+            matchReasons: [],
+            concerns: [quickResult.quickReason],
+            suggestedTags: [],
+            summary: `Filtered by quick check: ${quickResult.quickReason}`,
+            stage: 'nano',
+            nanoConfidence: quickResult.confidence,
+            modelUsed: nanoModel,
+          };
+        }
+
+        // Job passed nano filter, continue to full classification
+        console.log(
+          `[ClassificationService] Listing ${listing.id} passed nano filter (confidence: ${quickResult.confidence.toFixed(2)})`
+        );
+
+        // Stage 2: Full classification
+        const fullResult = await this.classifyFull(listing, preferences, fullModel);
+
+        return {
+          listingId: listing.id,
+          relevanceScore: fullResult.score,
+          matchReasons: fullResult.matchReasons,
+          concerns: fullResult.concerns,
+          suggestedTags: fullResult.suggestedTags,
+          summary: fullResult.summary,
+          stage: 'full',
+          nanoConfidence: quickResult.confidence,
+          modelUsed: fullModel,
+        };
+      } catch (error) {
+        // If nano fails, fall back to full classification
+        console.warn(
+          `[ClassificationService] Nano classification failed for ${listing.id}, falling back to full:`,
+          error
+        );
+      }
+    }
+
+    // Direct full classification (nano skipped or failed)
+    const fullResult = await this.classifyFull(listing, preferences, fullModel);
+
+    return {
+      listingId: listing.id,
+      relevanceScore: fullResult.score,
+      matchReasons: fullResult.matchReasons,
+      concerns: fullResult.concerns,
+      suggestedTags: fullResult.suggestedTags,
+      summary: fullResult.summary,
+      stage: 'full',
+      modelUsed: fullModel,
+    };
+  }
+
+  /**
+   * Two-stage classification with retry logic
+   */
+  async classifyTwoStageWithRetry(
+    listing: ListingInput,
+    preferences: UserPreferencesInput,
+    options: TwoStageOptions = {},
+    maxRetries = 3,
+    retryDelayMs = 1000
+  ): Promise<ClassificationResult> {
+    let lastError: Error | null = null;
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        return await this.classifyTwoStage(listing, preferences, options);
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+
+        console.warn(
+          `[ClassificationService] Two-stage attempt ${attempt}/${maxRetries} failed for listing ${listing.id}:`,
+          lastError.message
+        );
+
+        if (error instanceof RateLimitError) {
+          const waitTime = error.retryAfter
+            ? Number.parseInt(error.retryAfter, 10) * 1000
+            : retryDelayMs * 2 ** (attempt - 1);
+          await this.sleep(waitTime);
+          continue;
+        }
+
+        if (attempt < maxRetries) {
+          const backoffTime = retryDelayMs * 2 ** (attempt - 1);
+          await this.sleep(backoffTime);
+        }
+      }
+    }
+
+    // All retries exhausted - return fallback
+    console.error(`[ClassificationService] All retries exhausted for listing ${listing.id}`);
+    const fallback = this.createFullFallback(listing, preferences);
+    return {
+      listingId: listing.id,
+      relevanceScore: fallback.score,
+      matchReasons: fallback.matchReasons,
+      concerns: fallback.concerns,
+      suggestedTags: fallback.suggestedTags,
+      summary: fallback.summary,
+      stage: 'full',
+      modelUsed: 'fallback',
+    };
+  }
+
+  // ============================================================================
+  // Batch Classification
+  // ============================================================================
+
+  /**
+   * Classify multiple listings using two-stage process
+   */
+  async classifyBatchTwoStage(
+    listings: ListingInput[],
+    preferences: UserPreferencesInput,
+    options: TwoStageOptions = {}
+  ): Promise<ClassificationResult[]> {
+    const opts = { ...DEFAULT_BATCH_OPTIONS, ...options };
+    const results: ClassificationResult[] = [];
+
+    console.log(
+      `[ClassificationService] Starting two-stage batch classification of ${listings.length} listings`
+    );
+
+    // Process listings with controlled concurrency
+    const chunks = this.chunkArray(listings, opts.concurrency);
+
+    for (const chunk of chunks) {
+      const chunkPromises = chunk.map(async (listing) => {
+        try {
+          return await this.classifyTwoStageWithRetry(
+            listing,
+            preferences,
+            options,
+            opts.maxRetries,
+            opts.retryDelayMs
+          );
+        } catch (error) {
+          console.error(`[ClassificationService] Failed to classify listing ${listing.id}:`, error);
+          const fallback = this.createFullFallback(listing, preferences);
+          return {
+            listingId: listing.id,
+            relevanceScore: fallback.score,
+            matchReasons: fallback.matchReasons,
+            concerns: fallback.concerns,
+            suggestedTags: fallback.suggestedTags,
+            summary: fallback.summary,
+            stage: 'full' as const,
+            modelUsed: 'fallback',
+          };
+        }
+      });
+
+      const chunkResults = await Promise.all(chunkPromises);
+      results.push(...chunkResults);
+
+      if (opts.delayMs > 0 && chunks.indexOf(chunk) < chunks.length - 1) {
+        await this.sleep(opts.delayMs);
+      }
+    }
+
+    // Log statistics
+    const nanoFiltered = results.filter((r) => r.stage === 'nano').length;
+    const fullAnalyzed = results.filter((r) => r.stage === 'full').length;
+
+    console.log(
+      `[ClassificationService] Batch complete: ${results.length} total, ${nanoFiltered} filtered by nano, ${fullAnalyzed} fully analyzed`
+    );
+
+    return results;
+  }
+
+  // ============================================================================
+  // Legacy Methods (for backward compatibility)
+  // ============================================================================
+
+  /**
+   * Classify a single job listing (legacy method - uses two-stage internally)
+   * @deprecated Use classifyTwoStage instead
+   */
+  async classifyListing(
+    listing: ListingInput,
+    preferences: UserPreferencesInput
+  ): Promise<ClassificationResult> {
+    return this.classifyTwoStage(listing, preferences);
+  }
+
+  /**
+   * Classify a single listing with retry logic (legacy method)
+   * @deprecated Use classifyTwoStageWithRetry instead
+   */
+  async classifyWithRetry(
+    listing: ListingInput,
+    preferences: UserPreferencesInput,
+    maxRetries = 3,
+    retryDelayMs = 1000
+  ): Promise<ClassificationResult> {
+    return this.classifyTwoStageWithRetry(listing, preferences, {}, maxRetries, retryDelayMs);
+  }
+
+  /**
+   * Classify multiple listings in batch (legacy method - uses two-stage internally)
+   * @deprecated Use classifyBatchTwoStage instead
+   */
+  async classifyBatch(
+    listings: ListingInput[],
+    preferences: UserPreferencesInput,
+    options: BatchClassificationOptions = {}
+  ): Promise<ClassificationResult[]> {
+    return this.classifyBatchTwoStage(listings, preferences, options);
+  }
+
+  // ============================================================================
+  // Helper Methods
+  // ============================================================================
 
   /**
    * Generate a simple summary without AI

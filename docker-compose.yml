@@ -18,20 +18,13 @@ services:
     restart: unless-stopped
     ports:
       - "${BACKEND_PORT:-3000}:3000"
+    env_file:
+      - .env
     environment:
-      - NODE_ENV=${NODE_ENV:-development}
+      # Override specific values that need container-specific settings
       - DATABASE_URL=file:/app/data/app.db
       - PORT=3000
       - HOST=0.0.0.0
-      - SESSION_SECRET=${SESSION_SECRET}
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - ADZUNA_APP_ID=${ADZUNA_APP_ID}
-      - ADZUNA_APP_KEY=${ADZUNA_APP_KEY}
-      - RATE_LIMIT_MAX=${RATE_LIMIT_MAX:-100}
-      - RATE_LIMIT_WINDOW_MS=${RATE_LIMIT_WINDOW_MS:-60000}
-      - SCRAPE_DELAY_MS=${SCRAPE_DELAY_MS:-2000}
-      - MAX_CONCURRENT_SCRAPES=${MAX_CONCURRENT_SCRAPES:-3}
-      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost,http://localhost:80}
     volumes:
       - app-data:/app/data
     networks:

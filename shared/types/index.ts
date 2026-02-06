@@ -33,12 +33,23 @@ export type {
   RemotePreference,
   NotificationFrequency,
   Theme,
+  EducationLevel,
+  CompanySize,
+  EmploymentTypePreference,
+  UserJobProfile,
   UserSettings,
   GetSettingsResponse,
   UpdateSettingsRequest,
   UpdateSettingsResponse,
 } from './settings';
-export { REMOTE_PREFERENCES, NOTIFICATION_FREQUENCIES, THEMES } from './settings';
+export {
+  REMOTE_PREFERENCES,
+  NOTIFICATION_FREQUENCIES,
+  THEMES,
+  EDUCATION_LEVELS,
+  COMPANY_SIZES,
+  EMPLOYMENT_TYPE_PREFERENCES,
+} from './settings';
 
 // Listing types
 export type {
