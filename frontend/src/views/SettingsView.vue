@@ -74,8 +74,8 @@ const settings = ref<UserSettings>({
   dealBreakers: [],
   niceToHaves: [],
   // Classifier
-  nanoModel: 'gpt-4.1-nano',
-  fullModel: 'gpt-4.1',
+  nanoModel: 'gpt-5-nano',
+  fullModel: 'gpt-5.2',
   autoClassify: true,
   nanoThreshold: 0.5,
   // Search defaults
@@ -789,7 +789,7 @@ async function handleSettingsSave() {
                   <InputText
                     id="nanoModel"
                     v-model="settings.nanoModel"
-                    placeholder="gpt-4.1-nano"
+                    placeholder="gpt-5-nano"
                     class="w-full"
                   />
                   <small class="field-hint">Used for quick initial screening</small>
@@ -800,7 +800,7 @@ async function handleSettingsSave() {
                   <InputText
                     id="fullModel"
                     v-model="settings.fullModel"
-                    placeholder="gpt-4.1"
+                    placeholder="gpt-5.2"
                     class="w-full"
                   />
                   <small class="field-hint">Used for detailed job analysis</small>

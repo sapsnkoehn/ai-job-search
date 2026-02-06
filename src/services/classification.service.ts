@@ -164,8 +164,9 @@ export interface TwoStageOptions extends BatchClassificationOptions {
 // Constants
 // ============================================================================
 
-const DEFAULT_NANO_MODEL = 'gpt-4.1-nano';
-const DEFAULT_FULL_MODEL = 'gpt-4.1';
+const DEFAULT_NANO_MODEL = 'gpt-5-nano';
+const DEFAULT_NANO_FALLBACK_MODEL = 'gpt-5-mini'; // Fallback if nano fails
+const DEFAULT_FULL_MODEL = 'gpt-5.2';
 const DEFAULT_TEMPERATURE = 0.3; // Lower temperature for more consistent results
 const DEFAULT_NANO_MAX_TOKENS = 200;
 const DEFAULT_FULL_MAX_TOKENS = 1000;
@@ -228,56 +229,50 @@ export class ClassificationService {
 
   /**
    * Build the system prompt for nano (quick filter) classification
+   * Uses a very simple format optimized for lightweight models
    */
   private buildNanoSystemPrompt(preferences: UserPreferencesInput): string {
-    const desiredRole = preferences.desiredRole || 'any software role';
-    const skills = preferences.skills?.join(', ') || 'general programming skills';
-    const location = preferences.preferredLocation || 'any location';
-    const remoteMap: Record<string, string> = {
-      remote: 'Remote only',
-      hybrid: 'Hybrid or remote',
-      onsite: 'On-site preferred',
-      any: 'Flexible',
-    };
-    const remotePref = remoteMap[preferences.remotePreference || 'any'] || 'Flexible';
+    const desiredRole = preferences.desiredRole || 'software developer';
+    const skills = preferences.skills?.slice(0, 3).join(', ') || 'programming';
 
-    return `You are a job relevance filter. Given a job listing and candidate profile, quickly determine if this job is potentially relevant.
+    // Very simple prompt - nano models struggle with complex instructions
+    return `Job filter. Candidate wants: ${desiredRole}. Skills: ${skills}.
 
-Candidate seeks: ${desiredRole}
-Key skills: ${skills}
-Location: ${location}
-Remote: ${remotePref}
+Reply with ONLY this JSON (no other text):
+{"relevant":true,"confidence":0.8,"reason":"matches role"}
 
-Respond with JSON: { "relevant": boolean, "confidence": 0.0-1.0, "reason": "brief reason" }
+OR
 
-Be efficient. Mark as relevant (true) if there's reasonable potential fit. Only mark irrelevant (false) if clearly mismatched.`;
+{"relevant":false,"confidence":0.3,"reason":"wrong field"}`;
   }
 
   /**
    * Build the user prompt for nano classification
+   * Kept very short to work with lightweight models
    */
   private buildNanoUserPrompt(listing: ListingInput): string {
+    // Keep it minimal for nano model
     const parts: string[] = [
-      `Title: ${listing.title}`,
+      `Job: ${listing.title}`,
       `Company: ${listing.company}`,
     ];
 
     if (listing.location) parts.push(`Location: ${listing.location}`);
     if (listing.isRemote) parts.push('Remote: Yes');
-    if (listing.employmentType) parts.push(`Type: ${listing.employmentType}`);
 
-    // Only include a short snippet of description for nano
+    // Very short description snippet for nano
     if (listing.description) {
-      const snippet = listing.description.substring(0, 500).trim();
-      parts.push(`Description snippet: ${snippet}...`);
+      const snippet = listing.description.substring(0, 200).replace(/\s+/g, ' ').trim();
+      parts.push(`Desc: ${snippet}`);
     }
 
-    return parts.join('\n');
+    return parts.join(' | ');
   }
 
   /**
    * Perform quick (nano) classification on a single listing
    * Stage 1: Fast, cheap initial relevance check
+   * Falls back to gpt-5-mini if nano returns empty response
    */
   async classifyQuick(
     listing: ListingInput,
@@ -294,34 +289,30 @@ Be efficient. Mark as relevant (true) if there's reasonable potential fit. Only 
     }
 
     try {
-      const response = await this.openai.chat.completions.create({
-        model,
-        temperature: DEFAULT_TEMPERATURE,
-        max_tokens: DEFAULT_NANO_MAX_TOKENS,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content: this.buildNanoSystemPrompt(preferences),
-          },
-          {
-            role: 'user',
-            content: this.buildNanoUserPrompt(listing),
-          },
-        ],
-      });
-
-      const content = response.choices[0]?.message?.content;
-      if (!content) {
-        throw new Error('Empty response from OpenAI');
+      const result = await this.tryNanoClassification(listing, preferences, model);
+      return result;
+    } catch (error) {
+      // If nano model fails, try fallback to gpt-5-mini
+      if (model === DEFAULT_NANO_MODEL || model === 'gpt-5-nano') {
+        console.warn(
+          `[ClassificationService] gpt-5-nano failed for ${listing.id}, trying gpt-5-mini fallback`
+        );
+        try {
+          return await this.tryNanoClassification(listing, preferences, DEFAULT_NANO_FALLBACK_MODEL);
+        } catch (fallbackError) {
+          console.error(
+            `[ClassificationService] gpt-5-mini fallback also failed:`,
+            fallbackError instanceof Error ? fallbackError.message : fallbackError
+          );
+        }
       }
 
-      return this.parseQuickResponse(content);
-    } catch (error) {
+      // Handle specific API errors
       if (error instanceof OpenAI.APIError) {
         console.error(`[ClassificationService] OpenAI API error in nano classification:`, {
           status: error.status,
           message: error.message,
+          model,
         });
 
         if (error.status === 429) {
@@ -333,19 +324,85 @@ Be efficient. Mark as relevant (true) if there's reasonable potential fit. Only 
         }
       }
 
-      throw error;
+      // Return fallback instead of throwing
+      console.warn(`[ClassificationService] Using keyword fallback for ${listing.id}`);
+      return this.createQuickFallback(listing, preferences);
     }
   }
 
   /**
+   * Internal method to attempt nano classification with a specific model
+   */
+  private async tryNanoClassification(
+    listing: ListingInput,
+    preferences: UserPreferencesInput,
+    model: string
+  ): Promise<QuickClassification> {
+    if (!this.openai) {
+      throw new Error('OpenAI client not initialized');
+    }
+
+    const systemPrompt = this.buildNanoSystemPrompt(preferences);
+    const userPrompt = this.buildNanoUserPrompt(listing);
+
+    console.log(`[ClassificationService] Nano classification attempt with model: ${model}`);
+    console.log(`[ClassificationService] System prompt length: ${systemPrompt.length}`);
+    console.log(`[ClassificationService] User prompt length: ${userPrompt.length}`);
+
+    const response = await this.openai.chat.completions.create({
+      model,
+      // Note: gpt-5-nano only supports default temperature (1) and doesn't support response_format
+      max_completion_tokens: DEFAULT_NANO_MAX_TOKENS,
+      messages: [
+        {
+          role: 'system',
+          content: systemPrompt,
+        },
+        {
+          role: 'user',
+          content: userPrompt,
+        },
+      ],
+    });
+
+    const content = response.choices[0]?.message?.content;
+    const finishReason = response.choices[0]?.finish_reason;
+    const usage = response.usage;
+
+    console.log(`[ClassificationService] Nano response for ${listing.id}:`, {
+      model,
+      finishReason,
+      contentLength: content?.length ?? 0,
+      contentPreview: content?.substring(0, 100) ?? '(empty)',
+      promptTokens: usage?.prompt_tokens,
+      completionTokens: usage?.completion_tokens,
+    });
+
+    if (!content || content.trim() === '') {
+      throw new Error(`Empty response from ${model} (finish_reason: ${finishReason})`);
+    }
+
+    return this.parseQuickResponse(content);
+  }
+
+  /**
    * Parse nano classification response
+   * Handles various response formats from different models
    */
   private parseQuickResponse(content: string): QuickClassification {
     try {
-      let jsonStr = content;
+      let jsonStr = content.trim();
+      
+      // Try to extract JSON from markdown code blocks
       const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
       if (jsonMatch) {
         jsonStr = jsonMatch[1].trim();
+      }
+      
+      // Try to find JSON object in the response
+      const jsonObjectMatch = jsonStr.match(/\{[\s\S]*\}/);
+      if (jsonObjectMatch) {
+        jsonStr = jsonObjectMatch[0];
       }
 
       const parsed = JSON.parse(jsonStr) as OpenAIQuickResponse;
@@ -355,7 +412,25 @@ Be efficient. Mark as relevant (true) if there's reasonable potential fit. Only 
         confidence: Math.max(0, Math.min(1, parsed.confidence ?? 0.5)),
         quickReason: typeof parsed.reason === 'string' ? parsed.reason : 'No reason provided',
       };
-    } catch {
+    } catch (parseError) {
+      console.warn(
+        `[ClassificationService] Failed to parse nano response as JSON:`,
+        content.substring(0, 200)
+      );
+      
+      // Try to extract relevance from plain text response
+      const lowerContent = content.toLowerCase();
+      const isRelevant = lowerContent.includes('relevant') && !lowerContent.includes('not relevant');
+      const isNotRelevant = lowerContent.includes('not relevant') || lowerContent.includes('irrelevant');
+      
+      if (isNotRelevant) {
+        return {
+          relevant: false,
+          confidence: 0.4,
+          quickReason: 'Parsed as not relevant from text response',
+        };
+      }
+      
       // Default to relevant on parse error to avoid false negatives
       return {
         relevant: true,
@@ -623,7 +698,7 @@ Analyze this job listing against the candidate profile and provide your assessme
       const response = await this.openai.chat.completions.create({
         model,
         temperature: DEFAULT_TEMPERATURE,
-        max_tokens: DEFAULT_FULL_MAX_TOKENS,
+        max_completion_tokens: DEFAULT_FULL_MAX_TOKENS,
         response_format: { type: 'json_object' },
         messages: [
           {

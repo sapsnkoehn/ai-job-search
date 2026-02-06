@@ -95,8 +95,8 @@ export const userPreferences = sqliteTable('user_preferences', {
   niceToHaves: text('nice_to_haves', { mode: 'json' }).$type<string[]>(),
 
   // === Classifier Settings ===
-  nanoModel: text('nano_model').default('gpt-4.1-nano'),
-  fullModel: text('full_model').default('gpt-4.1'),
+  nanoModel: text('nano_model').default('gpt-5-nano'),
+  fullModel: text('full_model').default('gpt-5.2'),
   autoClassify: integer('auto_classify', { mode: 'boolean' }).default(true),
   nanoThreshold: real('nano_threshold').default(0.5),
 
