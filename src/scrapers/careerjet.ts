@@ -1,0 +1,406 @@
+/**
+ * Careerjet Job Scraper
+ * HTML scraping based scraper for Careerjet job search
+ * Uses cheerio for parsing HTML
+ */
+
+import * as cheerio from 'cheerio';
+import type { AnyNode } from 'domhandler';
+import type { JobSource } from '../db/schema/listings';
+import { BaseScraper } from './base';
+import type { JobListing, ScraperConfig, ScraperResult, SearchParams } from './types';
+
+/**
+ * Default configuration for Careerjet scraper
+ */
+export const defaultCareerjetConfig: Partial<ScraperConfig> = {
+  name: 'careerjet',
+  maxPages: 5,
+  rateLimit: 0.33, // 1 request per 3 seconds - be respectful
+  retryAttempts: 3,
+  timeout: 30000,
+  baseUrl: 'https://www.careerjet.de/stellenangebote', // German Careerjet (updated URL path)
+};
+
+/**
+ * Careerjet Job Scraper
+ * Scrapes job listings from Careerjet search results
+ */
+export class CareerjetScraper extends BaseScraper {
+  readonly name = 'Careerjet';
+  readonly source: JobSource = 'careerjet';
+
+  constructor(config: Partial<ScraperConfig> = {}) {
+    super({
+      ...defaultCareerjetConfig,
+      ...config,
+    } as ScraperConfig);
+  }
+
+  /**
+   * Careerjet is always available (no API key required)
+   */
+  override get isAvailable(): boolean {
+    return true;
+  }
+
+  /**
+   * Search for jobs by scraping Careerjet
+   */
+  async search(params: SearchParams): Promise<ScraperResult> {
+    const startTime = Date.now();
+
+    const jobs: JobListing[] = [];
+    const errors: ScraperResult['errors'] = [];
+    let totalFound = 0;
+    let pagesScraped = 0;
+
+    try {
+      for (let page = 1; page <= this.config.maxPages; page++) {
+        try {
+          const url = this.buildSearchUrl(params, page);
+          const response = await this.fetchWithRetry(url, {
+            headers: this.getHeaders(),
+          });
+
+          if (!response.ok) {
+            errors.push(
+              this.createError(
+                `HTTP_${response.status}`,
+                `Careerjet returned status ${response.status}`,
+                page
+              )
+            );
+            continue;
+          }
+
+          const html = await response.text();
+          const $ = cheerio.load(html);
+
+          // Get total count on first page
+          if (page === 1) {
+            totalFound = this.extractTotalCount($);
+          }
+
+          // Parse job listings from the page
+          const pageJobs = this.parseJobCards($);
+          jobs.push(...pageJobs);
+          pagesScraped++;
+
+          // If we found no jobs, stop pagination
+          if (pageJobs.length === 0) {
+            break;
+          }
+        } catch (error) {
+          errors.push(
+            this.createError(
+              'PARSE_ERROR',
+              error instanceof Error ? error.message : 'Failed to parse page',
+              page
+            )
+          );
+        }
+      }
+    } catch (error) {
+      errors.push(
+        this.createError(
+          'SEARCH_ERROR',
+          error instanceof Error ? error.message : 'Unknown search error',
+          undefined,
+          false
+        )
+      );
+    }
+
+    return {
+      jobs,
+      totalFound,
+      pagesScraped,
+      errors,
+      duration: Date.now() - startTime,
+      source: this.source,
+    };
+  }
+
+  /**
+   * Build the search URL
+   */
+  private buildSearchUrl(params: SearchParams, page: number): string {
+    const urlParams = new URLSearchParams();
+
+    // Search keywords
+    if (params.keywords) {
+      urlParams.set('s', params.keywords);
+    }
+
+    // Location
+    if (params.location) {
+      urlParams.set('l', params.location);
+    }
+
+    // Radius in km
+    if (params.radius) {
+      urlParams.set('radius', params.radius.toString());
+    }
+
+    // Page number
+    if (page > 1) {
+      urlParams.set('p', page.toString());
+    }
+
+    // Sort by date
+    urlParams.set('sort', 'date');
+
+    return `${this.config.baseUrl}?${urlParams.toString()}`;
+  }
+
+  /**
+   * Get request headers to appear as a browser
+   */
+  private getHeaders(): Record<string, string> {
+    return {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      Accept:
+        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+      'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
+      'Accept-Encoding': 'gzip, deflate, br',
+      Connection: 'keep-alive',
+      'Upgrade-Insecure-Requests': '1',
+    };
+  }
+
+  /**
+   * Extract total job count from page
+   */
+  private extractTotalCount($: cheerio.CheerioAPI): number {
+    try {
+      // Look for count in different possible selectors
+      const countText =
+        $('h1.results_title, .results-count, #results-count, .job-count').first().text() ||
+        $('.header_title').text();
+
+      // Extract number from text like "1.234 Jobs gefunden" or "Found 1,234 jobs"
+      const match = countText.replace(/[.,]/g, '').match(/(\d+)/);
+      return match ? Number.parseInt(match[1], 10) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Parse job cards from the page HTML
+   */
+  private parseJobCards($: cheerio.CheerioAPI): JobListing[] {
+    const jobs: JobListing[] = [];
+
+    // Careerjet job cards are typically in article elements or specific div classes
+    const jobSelectors = [
+      'article.job',
+      '.job-card',
+      '.job-item',
+      'li[data-job-id]',
+      '.job',
+      '.cj-job-result',
+    ];
+
+    let jobElements: cheerio.Cheerio<AnyNode> | null = null;
+    let usedSelector: string | null = null;
+
+    for (const selector of jobSelectors) {
+      const selected = $(selector);
+      if (selected.length > 0) {
+        jobElements = selected;
+        usedSelector = selector;
+        break;
+      }
+    }
+
+    if (!jobElements) {
+      console.warn(
+        `[${this.name}] No job elements found with any known selector. Page structure may have changed.`
+      );
+      return jobs;
+    }
+
+    console.log(
+      `[${this.name}] Found ${jobElements.length} job elements using selector: ${usedSelector}`
+    );
+
+    jobElements.each((_, element) => {
+      try {
+        const $job = $(element);
+        const job = this.parseJobCard($, $job);
+        if (job) {
+          jobs.push(job);
+        }
+      } catch (error) {
+        // Log parsing errors for debugging
+        console.warn(
+          `[${this.name}] Failed to parse job card:`,
+          error instanceof Error ? error.message : error
+        );
+      }
+    });
+
+    return jobs;
+  }
+
+  /**
+   * Parse a single job card element
+   */
+  private parseJobCard($: cheerio.CheerioAPI, $job: cheerio.Cheerio<AnyNode>): JobListing | null {
+    // Title and link
+    const $titleLink = $job.find('a.job-link, h2 a, .job-title a, a[href*="/job/"]').first();
+    const title = $titleLink.text().trim() || $job.find('.job-title, h2, h3').first().text().trim();
+    const link = $titleLink.attr('href') || '';
+
+    if (!title) return null;
+
+    // Extract ID from link or data attribute
+    const externalId =
+      $job.attr('data-job-id') ||
+      $job.attr('data-id') ||
+      this.extractIdFromUrl(link) ||
+      this.generateId(title);
+
+    // Company
+    const company =
+      $job.find('.company, .job-company, .employer, [class*="company"]').first().text().trim() ||
+      'Unknown Company';
+
+    // Location
+    const location =
+      $job.find('.location, .job-location, [class*="location"]').first().text().trim() || '';
+
+    // Date
+    const dateText = $job.find('.date, .job-date, time, [class*="date"]').first().text().trim();
+    const datePosted = this.parseRelativeDate(dateText);
+
+    // Description/snippet
+    const snippet =
+      $job.find('.desc, .job-desc, .description, .snippet, p').first().text().trim() || '';
+
+    // Salary
+    const salaryText = $job.find('.salary, .job-salary, [class*="salary"]').first().text().trim();
+    const salary = this.parseSalary(salaryText);
+
+    // Build full URL if relative
+    const fullLink = link.startsWith('http') ? link : `https://www.careerjet.de${link}`;
+
+    return this.normalizeJob({
+      externalId,
+      title,
+      company,
+      location,
+      datePosted,
+      link: fullLink,
+      snippet,
+      salary,
+      isRemote: this.detectRemote(title, location),
+    });
+  }
+
+  /**
+   * Extract job ID from URL
+   */
+  private extractIdFromUrl(url: string): string | undefined {
+    if (!url) return undefined;
+
+    // Try common patterns
+    const patterns = [/\/job\/([a-zA-Z0-9]+)/, /[?&]id=([a-zA-Z0-9]+)/, /\/([a-zA-Z0-9]{10,})$/];
+
+    for (const pattern of patterns) {
+      const match = url.match(pattern);
+      if (match) return match[1];
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Generate a unique ID from title
+   */
+  private generateId(title: string): string {
+    // Simple hash function
+    let hash = 0;
+    for (let i = 0; i < title.length; i++) {
+      const char = title.charCodeAt(i);
+      hash = (hash << 5) - hash + char;
+      hash = hash & hash; // Convert to 32bit integer
+    }
+    return `cj_${Math.abs(hash).toString(36)}`;
+  }
+
+  /**
+   * Parse relative date strings to ISO format
+   */
+  private parseRelativeDate(dateText: string): string {
+    if (!dateText) return new Date().toISOString();
+
+    const now = new Date();
+    const lower = dateText.toLowerCase();
+
+    // Handle German and English date strings
+    if (lower.includes('heute') || lower.includes('today')) {
+      return now.toISOString();
+    }
+
+    if (lower.includes('gestern') || lower.includes('yesterday')) {
+      now.setDate(now.getDate() - 1);
+      return now.toISOString();
+    }
+
+    // Handle "X days/Tage ago/vor"
+    const daysMatch = lower.match(/(\d+)\s*(day|tag|days|tage)/);
+    if (daysMatch) {
+      now.setDate(now.getDate() - Number.parseInt(daysMatch[1], 10));
+      return now.toISOString();
+    }
+
+    // Handle "X weeks/Wochen ago/vor"
+    const weeksMatch = lower.match(/(\d+)\s*(week|woche|weeks|wochen)/);
+    if (weeksMatch) {
+      now.setDate(now.getDate() - Number.parseInt(weeksMatch[1], 10) * 7);
+      return now.toISOString();
+    }
+
+    // Handle "X months/Monate ago/vor"
+    const monthsMatch = lower.match(/(\d+)\s*(month|monat|months|monate)/);
+    if (monthsMatch) {
+      now.setMonth(now.getMonth() - Number.parseInt(monthsMatch[1], 10));
+      return now.toISOString();
+    }
+
+    // Try to parse as a date string
+    try {
+      const parsed = new Date(dateText);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString();
+      }
+    } catch {
+      // Ignore parsing errors
+    }
+
+    return now.toISOString();
+  }
+}
+
+/**
+ * Create a Careerjet scraper
+ */
+export function createCareerjetScraper(country = 'de'): CareerjetScraper {
+  // Map country codes to Careerjet domains (using updated URL paths)
+  const domainMap: Record<string, string> = {
+    de: 'https://www.careerjet.de/stellenangebote',
+    at: 'https://www.careerjet.at/stellenangebote',
+    ch: 'https://www.careerjet.ch/stellenangebote',
+    us: 'https://www.careerjet.com/jobs',
+    uk: 'https://www.careerjet.co.uk/jobs',
+    gb: 'https://www.careerjet.co.uk/jobs',
+  };
+
+  return new CareerjetScraper({
+    baseUrl: domainMap[country] || domainMap.de,
+  });
+}
