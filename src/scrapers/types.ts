@@ -188,11 +188,19 @@ export interface IScraper {
   search(params: SearchParams): Promise<ScraperResult>;
 
   /**
-   * Get details for a specific job
+   * Get details for a specific job by external ID
    * @param jobId External job ID
    * @returns Job listing or null if not found
    */
   getJobDetails?(jobId: string): Promise<JobListing | null>;
+
+  /**
+   * Fetch a single job by its URL (for refreshing/debugging)
+   * @param url The job listing URL
+   * @param externalId Optional external ID to help identify the job
+   * @returns Job listing or null if not found
+   */
+  fetchSingleJob?(url: string, externalId?: string): Promise<JobListing | null>;
 }
 
 /**

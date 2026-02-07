@@ -12,6 +12,7 @@ import { useListingsStore } from '@/stores/listings';
 import type { ListingStatus } from '@/types';
 import Button from 'primevue/button';
 import Card from 'primevue/card';
+import Checkbox from 'primevue/checkbox';
 import Dropdown from 'primevue/dropdown';
 import Panel from 'primevue/panel';
 import TabPanel from 'primevue/tabpanel';
@@ -39,6 +40,7 @@ const isReclassifying = ref(false);
 const isLoadingDebug = ref(false);
 const debugData = ref<DebugScrapeResponse['debug'] | null>(null);
 const debugError = ref<string | null>(null);
+const updateOnFetch = ref(false);
 
 // AI Classification debug state
 const isLoadingAiPrompts = ref(false);
@@ -340,8 +342,19 @@ async function fetchDebugData() {
   debugError.value = null;
 
   try {
-    const response = await debugScrapeListing(listing.value.id);
+    const response = await debugScrapeListing(listing.value.id, { update: updateOnFetch.value });
     debugData.value = response.debug;
+
+    // If update was successful, refresh the listing to show updated data
+    if (response.debug.updated) {
+      toast.add({
+        severity: 'success',
+        summary: 'Listing Updated',
+        detail: 'Listing has been updated with fresh scraped data',
+        life: 3000,
+      });
+      await listingsStore.fetchListing(listing.value.id);
+    }
   } catch (error) {
     debugError.value = error instanceof Error ? error.message : 'Failed to fetch debug data';
     console.error('[ListingDetail] Debug scrape failed:', error);
@@ -353,6 +366,7 @@ async function fetchDebugData() {
 function clearDebugData() {
   debugData.value = null;
   debugError.value = null;
+  updateOnFetch.value = false;
 }
 
 // AI Classification debug functions
@@ -781,6 +795,14 @@ function getScoreLabel(score: number): string {
                       severity="secondary"
                       outlined
                     />
+                    <div class="update-option">
+                      <Checkbox 
+                        v-model="updateOnFetch" 
+                        inputId="updateOnFetch"
+                        :binary="true"
+                      />
+                      <label for="updateOnFetch">Update listing with fresh data</label>
+                    </div>
                     <Button 
                       v-if="debugData"
                       label="Clear" 
@@ -793,7 +815,7 @@ function getScoreLabel(score: number): string {
 
                   <div class="debug-info">
                     <i class="pi pi-info-circle"></i>
-                    <span>Re-scrapes this job from its original source ({{ listing.source }}) and shows the raw API response. Data is not saved.</span>
+                    <span>Fetches this specific job's detail page from {{ listing.source }}. When "Update listing" is checked, the stored data will be refreshed with the newly scraped data.</span>
                   </div>
 
                   <!-- Error state -->
@@ -818,13 +840,21 @@ function getScoreLabel(score: number): string {
                           <span class="info-label">Available:</span>
                           <Tag :value="debugData.scraperAvailable ? 'Yes' : 'No'" :severity="debugData.scraperAvailable ? 'success' : 'danger'" />
                         </div>
+                        <div class="info-item">
+                          <span class="info-label">Fetch Method:</span>
+                          <Tag :value="debugData.fetchMethod" severity="info" />
+                        </div>
+                        <div class="info-item">
+                          <span class="info-label">Updated DB:</span>
+                          <Tag :value="debugData.updated ? 'Yes' : 'No'" :severity="debugData.updated ? 'success' : 'secondary'" />
+                        </div>
                       </div>
                     </div>
 
                     <div class="debug-section">
                       <h4>
                         <i class="pi pi-file"></i>
-                        Parsed Result (from scraper)
+                        Freshly Scraped Data
                       </h4>
                       <pre class="debug-pre">{{ JSON.stringify(debugData.parsed, null, 2) }}</pre>
                     </div>
@@ -832,17 +862,9 @@ function getScoreLabel(score: number): string {
                     <div class="debug-section">
                       <h4>
                         <i class="pi pi-database"></i>
-                        Stored in Database
+                        Previously Stored in Database
                       </h4>
                       <pre class="debug-pre">{{ JSON.stringify(debugData.stored, null, 2) }}</pre>
-                    </div>
-
-                    <div v-if="debugData.raw" class="debug-section">
-                      <h4>
-                        <i class="pi pi-server"></i>
-                        Raw API Response
-                      </h4>
-                      <pre class="debug-pre">{{ JSON.stringify(debugData.raw, null, 2) }}</pre>
                     </div>
                   </div>
                 </div>
@@ -1574,6 +1596,23 @@ function getScoreLabel(score: number): string {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  flex-wrap: wrap;
+}
+
+.update-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: #fef3c7;
+  border-radius: 6px;
+  font-size: 0.8125rem;
+  color: #92400e;
+}
+
+.update-option label {
+  cursor: pointer;
+  user-select: none;
 }
 
 .debug-info {

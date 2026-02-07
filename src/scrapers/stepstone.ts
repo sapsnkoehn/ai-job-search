@@ -707,6 +707,140 @@ export class StepStoneScraper extends BaseScraper {
 
     return now.toISOString();
   }
+
+  /**
+   * Fetch a single job by its URL
+   * For HTML scrapers like StepStone, we fetch the detail page and parse it
+   */
+  async fetchSingleJob(url: string, externalId?: string): Promise<JobListing | null> {
+    if (!url) {
+      console.warn(`[${this.name}] No URL provided for fetchSingleJob`);
+      return null;
+    }
+
+    console.log(`[${this.name}] Fetching single job from URL: ${url}`);
+
+    try {
+      const response = await this.fetchWithRetry(url, {
+        headers: this.getHeaders(),
+      });
+
+      if (!response.ok) {
+        console.warn(`[${this.name}] Detail page returned status ${response.status}`);
+        return null;
+      }
+
+      const html = await response.text();
+      const $ = cheerio.load(html);
+
+      // Try __PRELOADED_STATE__ first (most reliable for StepStone)
+      const preloadedState = this.extractPreloadedState(html);
+      if (preloadedState) {
+        // Look for job data in various places in the preloaded state
+        const stateStr = JSON.stringify(preloadedState);
+        
+        // Try to find job details in preloaded state
+        const jobData = this.extractJobFromPreloadedState(preloadedState);
+        if (jobData) {
+          return this.normalizeJob({
+            ...jobData,
+            externalId: externalId || jobData.externalId || this.extractIdFromUrl(url) || this.generateId(url),
+            link: url,
+          });
+        }
+      }
+
+      // Fallback: Parse from HTML elements using data-at selectors
+      const title = $('h1[data-at="header-job-title"]').text().trim() ||
+                   $('h1').first().text().trim() ||
+                   $('[data-at="job-item-title"]').first().text().trim();
+
+      if (!title) {
+        console.warn(`[${this.name}] Could not extract title from page`);
+        return null;
+      }
+
+      const company = $('[data-at="header-company-name"]').text().trim() ||
+                     $('[data-at="job-item-company-name"]').first().text().trim() ||
+                     $('.company').first().text().trim() ||
+                     'Unknown Company';
+
+      const location = $('[data-at="header-job-location"]').text().trim() ||
+                      $('[data-at="job-item-location"]').first().text().trim() ||
+                      $('.location').first().text().trim() ||
+                      '';
+
+      // Get full description
+      const fullText = await this.fetchJobDetails(url);
+
+      return this.normalizeJob({
+        externalId: externalId || this.extractIdFromUrl(url) || this.generateId(url),
+        title,
+        company,
+        location,
+        datePosted: new Date().toISOString(),
+        link: url,
+        snippet: fullText ? this.truncateText(this.cleanText(fullText), 500) : '',
+        fullText: fullText ? this.cleanText(fullText) : undefined,
+        isRemote: this.detectRemote(title, location),
+      });
+    } catch (error) {
+      console.error(`[${this.name}] Error fetching single job:`, error);
+      return null;
+    }
+  }
+
+  /**
+   * Extract job data from preloaded state on detail page
+   */
+  private extractJobFromPreloadedState(state: PreloadedState): Partial<JobListing> | null {
+    try {
+      // The structure may differ on detail pages vs search pages
+      // Look for common patterns
+      const stateStr = JSON.stringify(state);
+      
+      // Try to find title
+      let title = '';
+      let company = '';
+      let location = '';
+      let description = '';
+      let id = '';
+
+      // Look for job title patterns
+      const titleMatch = stateStr.match(/"(?:stellenangebotsTitel|title|jobTitle)"\s*:\s*"([^"]+)"/);
+      if (titleMatch) title = titleMatch[1];
+
+      // Look for company patterns
+      const companyMatch = stateStr.match(/"(?:companyName|firma|employer)"\s*:\s*"([^"]+)"/);
+      if (companyMatch) company = companyMatch[1];
+
+      // Look for location patterns
+      const locationMatch = stateStr.match(/"(?:location|arbeitsort|city)"\s*:\s*"([^"]+)"/);
+      if (locationMatch) location = locationMatch[1];
+
+      // Look for description
+      const descMatch = stateStr.match(/"(?:description|stellenbeschreibung|textSnippet)"\s*:\s*"([^"]{50,})"/);
+      if (descMatch) description = descMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+
+      // Look for ID
+      const idMatch = stateStr.match(/"(?:id|jobId|referenceNumber)"\s*:\s*"?(\d+)"?/);
+      if (idMatch) id = idMatch[1];
+
+      if (title) {
+        return {
+          externalId: id,
+          title,
+          company: company || 'Unknown Company',
+          location,
+          snippet: description ? this.truncateText(description, 500) : '',
+          fullText: description || undefined,
+        };
+      }
+    } catch {
+      // Parsing failed
+    }
+    return null;
+  }
 }
 
 /**

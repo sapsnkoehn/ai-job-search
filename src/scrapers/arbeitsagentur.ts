@@ -456,6 +456,32 @@ export class ArbeitsagenturScraper extends BaseScraper {
       return null;
     }
   }
+
+  /**
+   * Fetch a single job by its URL
+   * For Arbeitsagentur, we extract the refnr (reference number) from the URL
+   */
+  async fetchSingleJob(url: string, externalId?: string): Promise<JobListing | null> {
+    // Try to extract refnr from URL or use provided externalId
+    let refnr = externalId;
+
+    if (!refnr && url) {
+      // Arbeitsagentur URLs use ?id=<refnr> format
+      // Example: https://www.arbeitsagentur.de/jobsuche/suche?id=10000-1234567890-S
+      const idMatch = url.match(/[?&]id=([^&]+)/i);
+      if (idMatch) {
+        refnr = decodeURIComponent(idMatch[1]);
+      }
+    }
+
+    if (refnr) {
+      console.log(`[${this.name}] Fetching single job by refnr: ${refnr}`);
+      return this.getJobDetails(refnr);
+    }
+
+    console.warn(`[${this.name}] Could not extract refnr from URL: ${url}`);
+    return null;
+  }
 }
 
 /**

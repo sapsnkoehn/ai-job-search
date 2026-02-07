@@ -104,16 +104,28 @@ export interface DebugScrapeResponse {
   };
   debug: {
     parsed: unknown;
-    raw: unknown;
     stored: unknown;
     scraperAvailable: boolean;
     scraperName: string;
+    fetchMethod: string;
+    updated: boolean;
   };
 }
 
-// Debug scrape a listing (fetch raw data without saving)
-export async function debugScrapeListing(id: string): Promise<DebugScrapeResponse> {
-  return apiClient.post<DebugScrapeResponse>(`/listings/${id}/debug-scrape`, {});
+// Debug scrape a listing (fetch raw data, optionally update)
+export async function debugScrapeListing(
+  id: string,
+  options?: { update?: boolean }
+): Promise<DebugScrapeResponse> {
+  const params = new URLSearchParams();
+  if (options?.update) {
+    params.set('update', 'true');
+  }
+  const queryString = params.toString();
+  const endpoint = queryString
+    ? `/listings/${id}/debug-scrape?${queryString}`
+    : `/listings/${id}/debug-scrape`;
+  return apiClient.post<DebugScrapeResponse>(endpoint, {});
 }
 
 // Classification prompts preview response type

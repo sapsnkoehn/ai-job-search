@@ -373,7 +373,7 @@ listingsRoutes.post('/:id/debug-reclassify', async (c) => {
 
 // ============================================================================
 // POST /api/listings/:id/debug-scrape - Re-scrape a listing for debugging
-// Returns raw scraped data without saving it
+// Returns raw scraped data and optionally updates the listing
 // Must be defined before /:id to avoid route conflicts
 // ============================================================================
 
@@ -393,6 +393,7 @@ function getScraperFactoryConfig(): ScraperFactoryConfig {
 listingsRoutes.post('/:id/debug-scrape', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
+  const updateListing = c.req.query('update') === 'true';
 
   // Get the listing
   const listing = await db.query.listings.findFirst({
@@ -442,52 +443,21 @@ listingsRoutes.post('/:id/debug-scrape', async (c) => {
   }
 
   try {
-    // Check if the scraper supports getJobDetails
     let scrapedData = null;
-    let rawResponse = null;
+    let fetchMethod = 'none';
 
-    if (scraper.getJobDetails && listing.externalId) {
-      // Try to fetch the specific job details
-      scrapedData = await scraper.getJobDetails(listing.externalId);
+    // Primary method: Use fetchSingleJob with the listing URL
+    if (scraper.fetchSingleJob && listing.url) {
+      console.log(`[DebugScrapeEndpoint] Using fetchSingleJob for ${listing.url}`);
+      scrapedData = await scraper.fetchSingleJob(listing.url, listing.externalId || undefined);
+      fetchMethod = 'fetchSingleJob';
     }
 
-    // If getJobDetails didn't work or isn't available, search for the job
-    if (!scrapedData && listing.title) {
-      // Search for the job by title and company
-      const searchResult = await scraper.search({
-        keywords: `${listing.title} ${listing.company || ''}`.trim(),
-        location: listing.location || undefined,
-        resultsPerPage: 10,
-        maxPages: 1,
-      });
-
-      rawResponse = {
-        searchParams: {
-          keywords: `${listing.title} ${listing.company || ''}`.trim(),
-          location: listing.location || undefined,
-        },
-        totalFound: searchResult.totalFound,
-        pagesScraped: searchResult.pagesScraped,
-        errors: searchResult.errors,
-        duration: searchResult.duration,
-        note: undefined as string | undefined,
-      };
-
-      // Try to find the matching job in results
-      const matchingJob = searchResult.jobs.find(
-        (job) =>
-          job.externalId === listing.externalId ||
-          (job.title.toLowerCase() === listing.title.toLowerCase() &&
-            job.company?.toLowerCase() === listing.company?.toLowerCase())
-      );
-
-      if (matchingJob) {
-        scrapedData = matchingJob;
-      } else if (searchResult.jobs.length > 0) {
-        // Return the first result as a close match
-        scrapedData = searchResult.jobs[0];
-        rawResponse.note = 'Exact match not found, showing closest result';
-      }
+    // Fallback: Try getJobDetails with externalId
+    if (!scrapedData && scraper.getJobDetails && listing.externalId) {
+      console.log(`[DebugScrapeEndpoint] Falling back to getJobDetails for ${listing.externalId}`);
+      scrapedData = await scraper.getJobDetails(listing.externalId);
+      fetchMethod = 'getJobDetails';
     }
 
     // Build stored listing data for comparison
@@ -511,6 +481,33 @@ listingsRoutes.post('/:id/debug-scrape', async (c) => {
       createdAt: listing.createdAt,
     };
 
+    // Optionally update the listing with fresh data
+    let updated = false;
+    if (updateListing && scrapedData) {
+      console.log(`[DebugScrapeEndpoint] Updating listing ${id} with fresh data`);
+      await db
+        .update(listings)
+        .set({
+          title: scrapedData.title || listing.title,
+          company: scrapedData.company || listing.company,
+          location: scrapedData.location || listing.location,
+          description: scrapedData.snippet || listing.description,
+          fullText: scrapedData.fullText || listing.fullText,
+          salary: scrapedData.salary
+            ? `${scrapedData.salary.currency} ${scrapedData.salary.min || ''}${scrapedData.salary.max ? '-' + scrapedData.salary.max : ''}`
+            : listing.salary,
+          salaryMin: scrapedData.salary?.min || listing.salaryMin,
+          salaryMax: scrapedData.salary?.max || listing.salaryMax,
+          salaryCurrency: scrapedData.salary?.currency || listing.salaryCurrency,
+          isRemote: scrapedData.isRemote ?? listing.isRemote,
+          postedAt: scrapedData.datePosted ? new Date(scrapedData.datePosted) : listing.postedAt,
+          scrapedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(listings.id, id));
+      updated = true;
+    }
+
     return c.json({
       success: true,
       listing: {
@@ -521,10 +518,11 @@ listingsRoutes.post('/:id/debug-scrape', async (c) => {
       },
       debug: {
         parsed: scrapedData,
-        raw: rawResponse,
         stored: storedListing,
         scraperAvailable: scraper.isAvailable,
         scraperName: scraper.name,
+        fetchMethod,
+        updated,
       },
     });
   } catch (error) {

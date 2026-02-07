@@ -283,6 +283,37 @@ export class AdzunaScraper extends BaseScraper {
       return null;
     }
   }
+
+  /**
+   * Fetch a single job by its URL
+   * For Adzuna, we extract the job ID from the URL and use getJobDetails
+   */
+  async fetchSingleJob(url: string, externalId?: string): Promise<JobListing | null> {
+    if (!this.isAvailable) {
+      console.warn(`[${this.name}] Scraper not available for fetchSingleJob`);
+      return null;
+    }
+
+    // Try to extract job ID from URL or use provided externalId
+    let jobId = externalId;
+
+    if (!jobId && url) {
+      // Adzuna URLs typically contain the job ID in the path
+      // Example: https://www.adzuna.de/details/12345678
+      const idMatch = url.match(/\/details\/(\d+)/i) || url.match(/\/(\d{6,})/);
+      if (idMatch) {
+        jobId = idMatch[1];
+      }
+    }
+
+    if (jobId) {
+      console.log(`[${this.name}] Fetching single job by ID: ${jobId}`);
+      return this.getJobDetails(jobId);
+    }
+
+    console.warn(`[${this.name}] Could not extract job ID from URL: ${url}`);
+    return null;
+  }
 }
 
 /**

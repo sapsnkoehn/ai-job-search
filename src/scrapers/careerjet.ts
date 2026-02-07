@@ -164,11 +164,11 @@ export class CareerjetScraper extends BaseScraper {
   }
 
   /**
-   * Fetch full job description from a job detail page
+   * Fetch full job description from a job detail page (public method)
    * @param url The URL to the job detail page
    * @returns The full job description text, or null if not available
    */
-  private async fetchJobDetails(url: string): Promise<string | null> {
+  async fetchJobDetailsFromPage(url: string): Promise<string | null> {
     try {
       // Rate limit: 2-3 seconds delay before each detail request
       await this.sleep(2000 + Math.random() * 1000);
@@ -256,6 +256,156 @@ export class CareerjetScraper extends BaseScraper {
       }
       return null;
     }
+  }
+
+  /**
+   * Fetch full job description from a job detail page (private, for internal use)
+   * @param url The URL to the job detail page
+   * @returns The full job description text, or null if not available
+   */
+  private async fetchJobDetails(url: string): Promise<string | null> {
+    return this.fetchJobDetailsFromPage(url);
+  }
+
+  /**
+   * Fetch a single job by its URL
+   * For HTML scrapers like Careerjet, we fetch the detail page and parse it
+   */
+  async fetchSingleJob(url: string, externalId?: string): Promise<JobListing | null> {
+    if (!url) {
+      console.warn(`[${this.name}] No URL provided for fetchSingleJob`);
+      return null;
+    }
+
+    console.log(`[${this.name}] Fetching single job from URL: ${url}`);
+
+    try {
+      // Rate limit
+      await this.sleep(2000 + Math.random() * 1000);
+
+      const response = await fetch(url, {
+        headers: this.getHeaders(),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      if (!response.ok) {
+        console.warn(`[${this.name}] Detail page returned status ${response.status}`);
+        return null;
+      }
+
+      const html = await response.text();
+      const $ = cheerio.load(html);
+
+      // Try to extract job information from the detail page
+      // First, try JSON-LD structured data (most reliable)
+      const jsonLdJob = this.extractJsonLdJobData($);
+      if (jsonLdJob) {
+        return this.normalizeJob({
+          ...jsonLdJob,
+          externalId: externalId || jsonLdJob.externalId || this.extractIdFromUrl(url) || this.generateId(url),
+          link: url,
+        });
+      }
+
+      // Fallback: Parse from HTML elements
+      const title = $('h1').first().text().trim() || 
+                   $('[class*="title"]').first().text().trim() ||
+                   $('title').text().trim().replace(/ - Careerjet.*$/i, '');
+
+      if (!title) {
+        console.warn(`[${this.name}] Could not extract title from page`);
+        return null;
+      }
+
+      const company = $('.company, .employer, [class*="company"]').first().text().trim() || 'Unknown Company';
+      const location = $('.location, [class*="location"]').first().text().trim() || '';
+      const fullText = await this.fetchJobDetailsFromPage(url);
+
+      return this.normalizeJob({
+        externalId: externalId || this.extractIdFromUrl(url) || this.generateId(url),
+        title,
+        company,
+        location,
+        datePosted: new Date().toISOString(),
+        link: url,
+        snippet: fullText ? this.truncateText(fullText, 500) : '',
+        fullText: fullText || undefined,
+        isRemote: this.detectRemote(title, location),
+      });
+    } catch (error) {
+      console.error(`[${this.name}] Error fetching single job:`, error);
+      return null;
+    }
+  }
+
+  /**
+   * Extract job data from JSON-LD structured data
+   */
+  private extractJsonLdJobData($: cheerio.CheerioAPI): Partial<JobListing> | null {
+    try {
+      const scripts = $('script[type="application/ld+json"]');
+      for (let i = 0; i < scripts.length; i++) {
+        const content = $(scripts[i]).html();
+        if (!content) continue;
+
+        const data = JSON.parse(content);
+
+        // Handle direct JobPosting
+        if (data['@type'] === 'JobPosting') {
+          return this.mapJsonLdToJob(data);
+        }
+
+        // Handle array of items
+        if (Array.isArray(data)) {
+          for (const item of data) {
+            if (item['@type'] === 'JobPosting') {
+              return this.mapJsonLdToJob(item);
+            }
+          }
+        }
+
+        // Handle @graph format
+        if (data['@graph'] && Array.isArray(data['@graph'])) {
+          for (const item of data['@graph']) {
+            if (item['@type'] === 'JobPosting') {
+              return this.mapJsonLdToJob(item);
+            }
+          }
+        }
+      }
+    } catch {
+      // JSON parsing failed, ignore
+    }
+    return null;
+  }
+
+  /**
+   * Map JSON-LD JobPosting schema to our JobListing format
+   */
+  private mapJsonLdToJob(data: Record<string, unknown>): Partial<JobListing> {
+    const hiringOrg = data.hiringOrganization as Record<string, unknown> | undefined;
+    const jobLocation = data.jobLocation as Record<string, unknown> | Record<string, unknown>[] | undefined;
+    
+    let location = '';
+    if (jobLocation) {
+      const loc = Array.isArray(jobLocation) ? jobLocation[0] : jobLocation;
+      const address = loc?.address as Record<string, unknown> | undefined;
+      if (address) {
+        const parts = [address.addressLocality, address.addressRegion, address.addressCountry].filter(Boolean);
+        location = parts.join(', ') as string;
+      }
+    }
+
+    return {
+      externalId: data.identifier as string || '',
+      title: data.title as string || '',
+      company: (hiringOrg?.name as string) || 'Unknown Company',
+      location,
+      datePosted: data.datePosted as string || new Date().toISOString(),
+      snippet: this.cleanText(data.description as string || '').slice(0, 500),
+      fullText: this.cleanText(data.description as string || ''),
+      isRemote: (data.jobLocationType as string)?.toLowerCase() === 'remote',
+    };
   }
 
   /**
