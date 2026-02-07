@@ -240,6 +240,7 @@ export class AdzunaScraper extends BaseScraper {
       datePosted: job.created,
       link: job.redirect_url,
       snippet: job.description,
+      fullText: job.description, // Adzuna API returns full descriptions in search results
       salary,
       isRemote: this.detectRemote(job.title, location),
       metadata: {

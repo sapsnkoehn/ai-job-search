@@ -1,23 +1,23 @@
 <script setup lang="ts">
-import AppHeader from '@/components/layout/AppHeader.vue';
-import { 
-  debugScrapeListing, 
-  type DebugScrapeResponse, 
-  getClassificationPrompts, 
+import {
   type ClassificationPromptsResponse,
+  type DebugReclassifyResponse,
+  type DebugScrapeResponse,
   debugReclassifyListing,
-  type DebugReclassifyResponse
+  debugScrapeListing,
+  getClassificationPrompts,
 } from '@/api/listings';
+import AppHeader from '@/components/layout/AppHeader.vue';
 import { useListingsStore } from '@/stores/listings';
 import type { ListingStatus } from '@/types';
 import Button from 'primevue/button';
 import Card from 'primevue/card';
 import Dropdown from 'primevue/dropdown';
 import Panel from 'primevue/panel';
+import TabPanel from 'primevue/tabpanel';
+import TabView from 'primevue/tabview';
 import Tag from 'primevue/tag';
 import Textarea from 'primevue/textarea';
-import TabView from 'primevue/tabview';
-import TabPanel from 'primevue/tabpanel';
 import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
 import { computed, onMounted, ref } from 'vue';
@@ -63,11 +63,14 @@ const listing = computed(() => listingsStore.currentListing);
 /**
  * Sanitize HTML content to prevent XSS attacks
  * Uses a whitelist approach for allowed tags and attributes
+ * Prefers fullText (complete description) over description (snippet)
  */
 const sanitizedDescription = computed(() => {
-  if (!listing.value?.description) return 'No description available.';
+  // Prefer fullText (complete job description) over description (snippet)
+  const rawDescription = listing.value?.fullText || listing.value?.description;
+  if (!rawDescription) return 'No description available.';
 
-  const description = listing.value.description;
+  const description = rawDescription;
 
   // Create a temporary DOM element to parse HTML safely
   const tempDiv = document.createElement('div');
@@ -332,10 +335,10 @@ function formatDate(dateString: string): string {
 // Debug scrape functions
 async function fetchDebugData() {
   if (!listing.value) return;
-  
+
   isLoadingDebug.value = true;
   debugError.value = null;
-  
+
   try {
     const response = await debugScrapeListing(listing.value.id);
     debugData.value = response.debug;
@@ -355,10 +358,10 @@ function clearDebugData() {
 // AI Classification debug functions
 async function fetchAiPrompts() {
   if (!listing.value) return;
-  
+
   isLoadingAiPrompts.value = true;
   aiPromptsError.value = null;
-  
+
   try {
     const response = await getClassificationPrompts(listing.value.id);
     aiPromptsData.value = response;
@@ -372,17 +375,17 @@ async function fetchAiPrompts() {
 
 async function runAiDebugClassification() {
   if (!listing.value) return;
-  
+
   isRunningAiDebug.value = true;
   aiDebugError.value = null;
-  
+
   try {
     const response = await debugReclassifyListing(listing.value.id);
     aiDebugResult.value = response.debug;
-    
+
     // Refresh the listing to show updated score
     await listingsStore.fetchListing(listing.value.id);
-    
+
     toast.add({
       severity: 'success',
       summary: 'Classification Complete',

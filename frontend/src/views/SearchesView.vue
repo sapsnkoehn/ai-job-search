@@ -140,7 +140,9 @@ function getJobTypeLabel(type: string): string {
 // Get source breakdown from job result
 function getSourceBreakdown(job: JobResponse): string {
   if (job.result && job.type === 'scrape') {
-    const bySource = job.result.bySource as Record<string, { found: number; created: number }> | undefined;
+    const bySource = job.result.bySource as
+      | Record<string, { found: number; created: number }>
+      | undefined;
     if (bySource) {
       return Object.entries(bySource)
         .map(([source, data]) => `${source}: ${data.created} new`)

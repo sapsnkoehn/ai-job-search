@@ -231,6 +231,7 @@ listingsRoutes.get('/:id/debug-classification', async (c) => {
   };
 
   // Build listing input for classification
+  // Use fullText when available for better AI analysis
   const listingInput = {
     id: listing.id,
     title: listing.title,
@@ -240,7 +241,7 @@ listingsRoutes.get('/:id/debug-classification', async (c) => {
     salaryMin: listing.salaryMin,
     salaryMax: listing.salaryMax,
     salaryCurrency: listing.salaryCurrency,
-    description: listing.description,
+    description: listing.fullText || listing.description,
     isRemote: listing.isRemote,
     employmentType: listing.employmentType,
     experienceLevel: listing.experienceLevel,
@@ -318,6 +319,7 @@ listingsRoutes.post('/:id/debug-reclassify', async (c) => {
   };
 
   // Build listing input for classification
+  // Use fullText when available for better AI analysis
   const listingInput = {
     id: listing.id,
     title: listing.title,
@@ -327,7 +329,7 @@ listingsRoutes.post('/:id/debug-reclassify', async (c) => {
     salaryMin: listing.salaryMin,
     salaryMax: listing.salaryMax,
     salaryCurrency: listing.salaryCurrency,
-    description: listing.description,
+    description: listing.fullText || listing.description,
     isRemote: listing.isRemote,
     employmentType: listing.employmentType,
     experienceLevel: listing.experienceLevel,
@@ -496,6 +498,7 @@ listingsRoutes.post('/:id/debug-scrape', async (c) => {
       company: listing.company,
       location: listing.location,
       description: listing.description,
+      fullText: listing.fullText,
       salary: listing.salary,
       salaryMin: listing.salaryMin,
       salaryMax: listing.salaryMax,
@@ -599,6 +602,7 @@ listingsRoutes.post('/:id/reclassify', async (c) => {
   };
 
   // Build listing input for classification
+  // Use fullText when available for better AI analysis
   const listingInput = {
     id: listing.id,
     title: listing.title,
@@ -608,7 +612,7 @@ listingsRoutes.post('/:id/reclassify', async (c) => {
     salaryMin: listing.salaryMin,
     salaryMax: listing.salaryMax,
     salaryCurrency: listing.salaryCurrency,
-    description: listing.description,
+    description: listing.fullText || listing.description,
     isRemote: listing.isRemote,
     employmentType: listing.employmentType,
     experienceLevel: listing.experienceLevel,

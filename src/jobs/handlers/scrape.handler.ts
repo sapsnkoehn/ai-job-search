@@ -118,7 +118,8 @@ function convertToListing(job: JobListing, userId: string): typeof listings.$inf
     salaryMin: salaryMin ?? null,
     salaryMax: salaryMax ?? null,
     salaryCurrency: salaryCurrency ?? 'EUR',
-    description: job.fullText ?? job.snippet,
+    description: job.snippet, // Short snippet/summary
+    fullText: job.fullText ?? null, // Full job description (when available)
     url: job.link,
     source: job.source,
     externalId: job.externalId,

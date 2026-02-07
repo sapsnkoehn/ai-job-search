@@ -76,7 +76,8 @@ export interface Listing {
   salaryMin: number | null;
   salaryMax: number | null;
   salaryCurrency: string | null;
-  description: string | null;
+  description: string | null; // Short snippet/summary
+  fullText: string | null; // Full job description (when available)
   url: string | null;
   source: JobSource;
   externalId: string | null;

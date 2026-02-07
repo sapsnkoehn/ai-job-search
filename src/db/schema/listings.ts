@@ -74,7 +74,8 @@ export const listings = sqliteTable(
     salaryMin: real('salary_min'),
     salaryMax: real('salary_max'),
     salaryCurrency: text('salary_currency').default('EUR'),
-    description: text('description'),
+    description: text('description'), // Short snippet/summary
+    fullText: text('full_text'), // Full job description (when available)
     url: text('url'),
     source: text('source', { enum: jobSources }).notNull(),
     externalId: text('external_id'),

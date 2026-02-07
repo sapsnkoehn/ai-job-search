@@ -51,6 +51,7 @@ function generateTagId(): string {
 
 /**
  * Convert database listing to classification input
+ * Prefers fullText (complete description) over description (snippet) for better AI analysis
  */
 function listingToInput(listing: typeof listings.$inferSelect): ListingInput {
   return {
@@ -62,7 +63,8 @@ function listingToInput(listing: typeof listings.$inferSelect): ListingInput {
     salaryMin: listing.salaryMin,
     salaryMax: listing.salaryMax,
     salaryCurrency: listing.salaryCurrency,
-    description: listing.description,
+    // Use fullText for AI classification when available, fall back to description (snippet)
+    description: listing.fullText || listing.description,
     isRemote: listing.isRemote,
     employmentType: listing.employmentType,
     experienceLevel: listing.experienceLevel,

@@ -216,7 +216,9 @@ export class ArbeitsagenturScraper extends BaseScraper {
               await this.delayBetweenPages(1500);
             }
 
-            console.log(`[${this.name}] Page ${page}: processed ${data.stellenangebote.length} jobs`);
+            console.log(
+              `[${this.name}] Page ${page}: processed ${data.stellenangebote.length} jobs`
+            );
           }
           pagesScraped++;
 
