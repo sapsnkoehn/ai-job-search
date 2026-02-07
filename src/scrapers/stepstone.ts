@@ -70,6 +70,24 @@ export class StepStoneScraper extends BaseScraper {
   }
 
   /**
+   * Clean text by removing CSS rules and normalizing whitespace
+   * This handles cases where inline <style> content gets captured in text extraction
+   */
+  private cleanText(text: string): string {
+    // Remove CSS rules like .class-name{...}
+    let cleaned = text.replace(/\.[a-zA-Z0-9_-]+\{[^}]*\}/g, '');
+    // Remove any remaining CSS-like content (e.g., @media rules, bare selectors)
+    cleaned = cleaned.replace(/\{[^}]*\}/g, '');
+    // Remove CSS @-rules
+    cleaned = cleaned.replace(/@[a-zA-Z-]+\s*[^{]*\{[^}]*\}/g, '');
+    // Remove any remaining CSS selectors that might be left over
+    cleaned = cleaned.replace(/\.[a-zA-Z0-9_-]+(?=\s|$)/g, '');
+    // Clean up excessive whitespace
+    cleaned = cleaned.replace(/\s+/g, ' ').trim();
+    return cleaned;
+  }
+
+  /**
    * StepStone is always available (no API key required)
    */
   override get isAvailable(): boolean {
@@ -274,14 +292,20 @@ export class StepStoneScraper extends BaseScraper {
     // Parse salary if present
     const salary = item.salary ? this.parseSalary(item.salary) : undefined;
 
+    // Clean company name and other text fields to remove any CSS artifacts
+    const cleanedCompany = this.cleanText(item.companyName);
+    const cleanedTitle = this.cleanText(item.title);
+    const cleanedLocation = item.location ? this.cleanText(item.location) : '';
+    const cleanedSnippet = item.textSnippet ? this.cleanText(item.textSnippet) : '';
+
     return this.normalizeJob({
       externalId,
-      title: item.title,
-      company: item.companyName,
-      location: item.location || '',
+      title: cleanedTitle,
+      company: cleanedCompany,
+      location: cleanedLocation,
       datePosted: item.datePosted || new Date().toISOString(),
       link,
-      snippet: item.textSnippet || '',
+      snippet: cleanedSnippet,
       salary,
       isRemote,
       metadata: {
@@ -323,6 +347,8 @@ export class StepStoneScraper extends BaseScraper {
 
   /**
    * Fetch full job description from a detail page
+   * Gets ALL sections: intro, tasks, requirements, benefits, etc.
+   * Prioritizes JSON-LD schema which contains the complete description
    */
   private async fetchJobDetails(url: string): Promise<string | null> {
     try {
@@ -336,29 +362,77 @@ export class StepStoneScraper extends BaseScraper {
       }
 
       const html = await response.text();
-      const $ = cheerio.load(html);
+      
+      // First try JSON-LD schema (most reliable and complete)
+      const jsonLdData = this.extractFromJsonLd(html);
+      if (jsonLdData?.description && jsonLdData.description.length > 200) {
+        return jsonLdData.description;
+      }
 
-      // Try multiple selectors for description
-      const selectors = [
-        '.at-section-text-description',
+      const $ = cheerio.load(html);
+      
+      // Remove all style and script tags from the entire document first
+      $('style, script').remove();
+
+      // Collect all description sections
+      const sections: string[] = [];
+
+      // StepStone section selectors - covers all common job description sections
+      const sectionSelectors = [
+        '.at-section-text-introduction',      // Einleitung
+        '.at-section-text-description',       // Description/Aufgabe
+        '.at-section-text-responsibilities',  // Responsibilities
+        '.at-section-text-profile',           // Dein Profil
+        '.at-section-text-qualifications',    // Qualifications
+        '.at-section-text-benefits',          // Deine Benefits
+        '.at-section-text-additionalInformation', // Additional info
         '[data-at="job-ad-description"]',
+        '[data-at="job-ad-content"]',
         '[data-at="section-description"]',
-        '.job-ad-display-description',
-        '.job-description',
-        'article .description',
-        '[class*="Description"]',
+        '[data-at="section-introduction"]',
+        '[data-at="section-profile"]',
+        '[data-at="section-benefits"]',
+        '[class*="JobAdDescription"]',
+        '[class*="job-ad-content"]',
       ];
 
-      for (const selector of selectors) {
-        const element = $(selector);
-        if (element.length > 0) {
-          // Clone and clean the content
-          const $clone = element.clone();
-          $clone.find('style, script').remove();
-          const text = $clone.text().trim();
-          
+      for (const selector of sectionSelectors) {
+        const $section = $(selector);
+        if ($section.length) {
+          // Clean each section before extracting text
+          $section.find('style, script, nav, header, footer').remove();
+          const text = $section.text().trim();
           if (text && text.length > 50) {
-            return this.cleanText(text);
+            // Avoid duplicates
+            const cleanedText = this.cleanText(text);
+            if (!sections.some(s => s.includes(cleanedText.substring(0, 100)))) {
+              sections.push(cleanedText);
+            }
+          }
+        }
+      }
+
+      // If we found sections, join them
+      if (sections.length > 0) {
+        return sections.join('\n\n');
+      }
+
+      // Fallback: Try to get the main content area
+      const mainSelectors = [
+        'main article',
+        '.job-ad-content',
+        '[data-at="job-ad"]',
+        'article[class*="listing"]',
+        '.job-details-content',
+      ];
+
+      for (const selector of mainSelectors) {
+        const $mainContent = $(selector);
+        if ($mainContent.length) {
+          $mainContent.find('style, script, nav, header, footer, .apply-button, [class*="Apply"]').remove();
+          const mainText = $mainContent.text().trim();
+          if (mainText && mainText.length > 200) {
+            return this.cleanText(mainText);
           }
         }
       }
@@ -374,10 +448,14 @@ export class StepStoneScraper extends BaseScraper {
         }
       }
 
-      // Fallback: get any substantial text from article
-      const articleText = $('article').text().trim();
-      if (articleText && articleText.length > 200) {
-        return this.cleanText(articleText.substring(0, 5000));
+      // Final fallback: get any substantial text from article
+      const $article = $('article');
+      if ($article.length) {
+        $article.find('style, script, nav, header, footer').remove();
+        const articleText = $article.text().trim();
+        if (articleText && articleText.length > 200) {
+          return this.cleanText(articleText.substring(0, 10000));
+        }
       }
 
       return null;
@@ -554,14 +632,14 @@ export class StepStoneScraper extends BaseScraper {
     // Clone and remove nested style/script before getting text
     const $cleanLink = $fallbackLink.clone();
     $cleanLink.find('style, script').remove();
-    let title = $cleanLink.text().trim();
+    let title = this.cleanText($cleanLink.text().trim());
     const link = $fallbackLink.attr('href') || '';
 
     // If title looks like CSS (starts with . or contains {), try another approach
     if (!title || title.startsWith('.') || title.includes('{')) {
       const $altTitle = $job.find('h2 a, h3 a').first().clone();
       $altTitle.find('style, script').remove();
-      title = $altTitle.text().trim();
+      title = this.cleanText($altTitle.text().trim());
     }
 
     if (!title) return null;
@@ -574,38 +652,93 @@ export class StepStoneScraper extends BaseScraper {
       this.extractIdFromUrl(link) ||
       this.generateId(title);
 
-    // Company - use data-at selectors first
-    const company =
-      $job.find('[data-at="job-item-company-name"]').first().text().trim() ||
-      $job.find('[data-testid="job-item-company"]').first().text().trim() ||
-      $job.find('.company, .employer').first().text().trim() ||
-      'Unknown Company';
+    // Company - use data-at selectors first, then clean the result
+    const $companyEl = $job.find('[data-at="job-item-company-name"]').first();
+    $companyEl.find('style, script').remove();
+    let company = this.cleanText($companyEl.text().trim());
+    
+    if (!company) {
+      const $altCompanyEl = $job.find('[data-testid="job-item-company"]').first();
+      $altCompanyEl.find('style, script').remove();
+      company = this.cleanText($altCompanyEl.text().trim());
+    }
+    
+    if (!company) {
+      const $fallbackCompanyEl = $job.find('.company, .employer').first();
+      $fallbackCompanyEl.find('style, script').remove();
+      company = this.cleanText($fallbackCompanyEl.text().trim());
+    }
+    
+    company = company || 'Unknown Company';
 
     // Location - use data-at selectors first
-    const location =
-      $job.find('[data-at="job-item-location"]').first().text().trim() ||
-      $job.find('[data-testid="job-item-location"]').first().text().trim() ||
-      $job.find('.location').first().text().trim() ||
-      '';
+    const $locationEl = $job.find('[data-at="job-item-location"]').first();
+    $locationEl.find('style, script').remove();
+    let location = this.cleanText($locationEl.text().trim());
+    
+    if (!location) {
+      const $altLocationEl = $job.find('[data-testid="job-item-location"]').first();
+      $altLocationEl.find('style, script').remove();
+      location = this.cleanText($altLocationEl.text().trim());
+    }
+    
+    if (!location) {
+      const $fallbackLocationEl = $job.find('.location').first();
+      $fallbackLocationEl.find('style, script').remove();
+      location = this.cleanText($fallbackLocationEl.text().trim());
+    }
 
     // Date
-    const dateText = 
-      $job.find('[data-at="job-item-date"]').first().text().trim() ||
-      $job.find('time, .date').first().text().trim();
+    const $dateEl = $job.find('[data-at="job-item-date"]').first();
+    $dateEl.find('style, script').remove();
+    let dateText = $dateEl.text().trim();
+    
+    if (!dateText) {
+      const $fallbackDateEl = $job.find('time, .date').first();
+      $fallbackDateEl.find('style, script').remove();
+      dateText = $fallbackDateEl.text().trim();
+    }
     const datePosted = this.parseRelativeDate(dateText);
 
     // Description/snippet
-    const snippet =
-      $job.find('[data-at="job-item-snippet"]').first().text().trim() ||
-      $job.find('[data-testid*="description"]').first().text().trim() ||
-      $job.find('.snippet').first().text().trim() ||
-      $job.find('p').not('script').first().text().trim();
+    const $snippetEl = $job.find('[data-at="job-item-snippet"]').first();
+    $snippetEl.find('style, script').remove();
+    let snippet = this.cleanText($snippetEl.text().trim());
+    
+    if (!snippet) {
+      const $altSnippetEl = $job.find('[data-testid*="description"]').first();
+      $altSnippetEl.find('style, script').remove();
+      snippet = this.cleanText($altSnippetEl.text().trim());
+    }
+    
+    if (!snippet) {
+      const $fallbackSnippetEl = $job.find('.snippet').first();
+      $fallbackSnippetEl.find('style, script').remove();
+      snippet = this.cleanText($fallbackSnippetEl.text().trim());
+    }
+    
+    if (!snippet) {
+      const $pSnippetEl = $job.find('p').not('script').first();
+      $pSnippetEl.find('style, script').remove();
+      snippet = this.cleanText($pSnippetEl.text().trim());
+    }
 
     // Salary
-    const salaryText = 
-      $job.find('[data-at="job-item-salary"]').first().text().trim() ||
-      $job.find('[data-testid*="salary"]').first().text().trim() ||
-      $job.find('.salary').first().text().trim();
+    const $salaryEl = $job.find('[data-at="job-item-salary"]').first();
+    $salaryEl.find('style, script').remove();
+    let salaryText = $salaryEl.text().trim();
+    
+    if (!salaryText) {
+      const $altSalaryEl = $job.find('[data-testid*="salary"]').first();
+      $altSalaryEl.find('style, script').remove();
+      salaryText = $altSalaryEl.text().trim();
+    }
+    
+    if (!salaryText) {
+      const $fallbackSalaryEl = $job.find('.salary').first();
+      $fallbackSalaryEl.find('style, script').remove();
+      salaryText = $fallbackSalaryEl.text().trim();
+    }
     const salary = this.parseSalary(salaryText);
 
     // Full URL
@@ -709,8 +842,63 @@ export class StepStoneScraper extends BaseScraper {
   }
 
   /**
+   * Extract job data from JSON-LD schema (most reliable source)
+   */
+  private extractFromJsonLd(html: string): { title?: string; company?: string; location?: string; description?: string; datePosted?: string } | null {
+    try {
+      // Find JSON-LD script tag
+      const jsonLdMatch = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i);
+      if (!jsonLdMatch) return null;
+      
+      const jsonLd = JSON.parse(jsonLdMatch[1]);
+      
+      // Check if it's a JobPosting
+      if (jsonLd['@type'] !== 'JobPosting') return null;
+      
+      const result: { title?: string; company?: string; location?: string; description?: string; datePosted?: string } = {};
+      
+      if (jsonLd.title) result.title = this.cleanText(jsonLd.title);
+      if (jsonLd.datePosted) result.datePosted = jsonLd.datePosted;
+      
+      // Extract company from hiringOrganization
+      if (jsonLd.hiringOrganization?.name) {
+        result.company = this.cleanText(jsonLd.hiringOrganization.name);
+      }
+      
+      // Extract location
+      if (jsonLd.jobLocation?.address?.addressLocality) {
+        result.location = this.cleanText(jsonLd.jobLocation.address.addressLocality);
+      }
+      
+      // Extract full description (HTML to text)
+      if (jsonLd.description) {
+        // The description is HTML - convert to plain text
+        const descHtml = jsonLd.description;
+        const $desc = cheerio.load(descHtml);
+        // Add newlines before headers
+        $desc('h1, h2, h3, h4, h5, h6').each((_, el) => {
+          $desc(el).before('\n\n');
+          $desc(el).after('\n');
+        });
+        // Add newlines for list items
+        $desc('li').each((_, el) => {
+          $desc(el).before('• ');
+          $desc(el).after('\n');
+        });
+        result.description = this.cleanText($desc.text());
+      }
+      
+      return result;
+    } catch (error) {
+      console.warn(`[${this.name}] Failed to extract JSON-LD:`, error);
+      return null;
+    }
+  }
+
+  /**
    * Fetch a single job by its URL
    * For HTML scrapers like StepStone, we fetch the detail page and parse it
+   * Supports both short URLs (/job/ID) and long URLs (/stellenangebote--...)
    */
   async fetchSingleJob(url: string, externalId?: string): Promise<JobListing | null> {
     if (!url) {
@@ -721,6 +909,7 @@ export class StepStoneScraper extends BaseScraper {
     console.log(`[${this.name}] Fetching single job from URL: ${url}`);
 
     try {
+      // Fetch follows redirects by default
       const response = await this.fetchWithRetry(url, {
         headers: this.getHeaders(),
       });
@@ -730,64 +919,177 @@ export class StepStoneScraper extends BaseScraper {
         return null;
       }
 
+      // Get the final URL after any redirects
+      const finalUrl = response.url || url;
+      console.log(`[${this.name}] Final URL after redirects: ${finalUrl}`);
+
       const html = await response.text();
       const $ = cheerio.load(html);
 
-      // Try __PRELOADED_STATE__ first (most reliable for StepStone)
+      // First, try to extract from JSON-LD schema (most reliable for full description)
+      const jsonLdData = this.extractFromJsonLd(html);
+      
+      // Then, try __PRELOADED_STATE__
       const preloadedState = this.extractPreloadedState(html);
-      if (preloadedState) {
-        // Look for job data in various places in the preloaded state
-        const stateStr = JSON.stringify(preloadedState);
-        
-        // Try to find job details in preloaded state
-        const jobData = this.extractJobFromPreloadedState(preloadedState);
-        if (jobData) {
-          return this.normalizeJob({
-            ...jobData,
-            externalId: externalId || jobData.externalId || this.extractIdFromUrl(url) || this.generateId(url),
-            link: url,
-          });
-        }
-      }
+      const preloadedData = preloadedState ? this.extractJobFromPreloadedState(preloadedState) : null;
 
-      // Fallback: Parse from HTML elements using data-at selectors
-      const title = $('h1[data-at="header-job-title"]').text().trim() ||
-                   $('h1').first().text().trim() ||
-                   $('[data-at="job-item-title"]').first().text().trim();
+      // Remove all style and script tags for HTML parsing
+      $('style, script').remove();
+
+      // Get full description from HTML sections as fallback
+      const htmlFullText = await this.getFullDescriptionFromPage($);
+
+      // Extract title - prefer JSON-LD, then HTML
+      let title = jsonLdData?.title || '';
+      if (!title) {
+        title = this.cleanText($('[data-at="header-job-title"]').first().text().trim());
+      }
+      if (!title) {
+        title = this.cleanText($('h1').first().text().trim());
+      }
+      if (!title) {
+        title = preloadedData?.title || '';
+      }
 
       if (!title) {
         console.warn(`[${this.name}] Could not extract title from page`);
         return null;
       }
 
-      const company = $('[data-at="header-company-name"]').text().trim() ||
-                     $('[data-at="job-item-company-name"]').first().text().trim() ||
-                     $('.company').first().text().trim() ||
-                     'Unknown Company';
+      // Extract company - prefer JSON-LD, then HTML
+      let company = jsonLdData?.company || '';
+      if (!company) {
+        company = this.cleanText($('[data-at="metadata-company-name"]').first().text().trim());
+      }
+      if (!company) {
+        company = this.cleanText($('[data-at="job-item-company-name"]').first().text().trim());
+      }
+      if (!company) {
+        company = preloadedData?.company || '';
+      }
+      company = company || 'Unknown Company';
 
-      const location = $('[data-at="header-job-location"]').text().trim() ||
-                      $('[data-at="job-item-location"]').first().text().trim() ||
-                      $('.location').first().text().trim() ||
-                      '';
+      // Extract location - prefer JSON-LD, then HTML
+      let location = jsonLdData?.location || '';
+      if (!location) {
+        location = this.cleanText($('[data-at="metadata-location"]').first().text().trim());
+      }
+      if (!location) {
+        location = this.cleanText($('[data-at="job-item-location"]').first().text().trim());
+      }
+      if (!location) {
+        location = preloadedData?.location || '';
+      }
 
-      // Get full description
-      const fullText = await this.fetchJobDetails(url);
+      // Use full description from JSON-LD (best), then HTML sections, then preloaded state
+      const fullText = jsonLdData?.description || htmlFullText || preloadedData?.fullText || '';
+
+      // Extract job ID from URL
+      const jobId = externalId || this.extractIdFromUrl(finalUrl) || this.extractIdFromUrl(url) || this.generateId(url);
+
+      // Date from JSON-LD or current date
+      const datePosted = jsonLdData?.datePosted || new Date().toISOString();
+
+      console.log(`[${this.name}] Extracted: title="${title.substring(0, 50)}...", company="${company}", fullText=${fullText.length} chars`);
 
       return this.normalizeJob({
-        externalId: externalId || this.extractIdFromUrl(url) || this.generateId(url),
+        externalId: jobId,
         title,
         company,
         location,
-        datePosted: new Date().toISOString(),
-        link: url,
-        snippet: fullText ? this.truncateText(this.cleanText(fullText), 500) : '',
-        fullText: fullText ? this.cleanText(fullText) : undefined,
+        datePosted,
+        link: finalUrl,
+        snippet: fullText ? this.truncateText(fullText, 500) : '',
+        fullText: fullText || undefined,
         isRemote: this.detectRemote(title, location),
       });
     } catch (error) {
       console.error(`[${this.name}] Error fetching single job:`, error);
       return null;
     }
+  }
+
+  /**
+   * Get full description from a loaded page (all sections)
+   */
+  private async getFullDescriptionFromPage($: cheerio.CheerioAPI): Promise<string | null> {
+    // Remove all style and script tags first
+    $('style, script').remove();
+
+    // Collect all description sections
+    const sections: string[] = [];
+
+    // StepStone section selectors - covers all common job description sections
+    const sectionSelectors = [
+      '.at-section-text-introduction',      // Einleitung (Über Uns)
+      '.at-section-text-description',       // Description/Aufgabe
+      '.at-section-text-responsibilities',  // Responsibilities
+      '.at-section-text-profile',           // Dein Profil
+      '.at-section-text-qualifications',    // Qualifications
+      '.at-section-text-benefits',          // Deine Benefits
+      '.at-section-text-additionalInformation', // Additional info
+      '[data-at="job-ad-description"]',
+      '[data-at="job-ad-content"]',
+      '[data-at="section-description"]',
+      '[data-at="section-introduction"]',
+      '[data-at="section-profile"]',
+      '[data-at="section-benefits"]',
+      '[class*="JobAdDescription"]',
+      '[class*="job-ad-content"]',
+    ];
+
+    for (const selector of sectionSelectors) {
+      const $section = $(selector);
+      if ($section.length) {
+        // Clean each section before extracting text
+        $section.find('style, script, nav, header, footer').remove();
+        const text = $section.text().trim();
+        if (text && text.length > 50) {
+          // Avoid duplicates
+          const cleanedText = this.cleanText(text);
+          if (!sections.some(s => s.includes(cleanedText.substring(0, 100)))) {
+            sections.push(cleanedText);
+          }
+        }
+      }
+    }
+
+    // If we found sections, join them
+    if (sections.length > 0) {
+      return sections.join('\n\n');
+    }
+
+    // Fallback: Try to get the main content area
+    const mainSelectors = [
+      'main article',
+      '.job-ad-content',
+      '[data-at="job-ad"]',
+      'article[class*="listing"]',
+      '.job-details-content',
+    ];
+
+    for (const selector of mainSelectors) {
+      const $mainContent = $(selector);
+      if ($mainContent.length) {
+        $mainContent.find('style, script, nav, header, footer, .apply-button, [class*="Apply"]').remove();
+        const mainText = $mainContent.text().trim();
+        if (mainText && mainText.length > 200) {
+          return this.cleanText(mainText);
+        }
+      }
+    }
+
+    // Final fallback: get any substantial text from article
+    const $article = $('article');
+    if ($article.length) {
+      $article.find('style, script, nav, header, footer').remove();
+      const articleText = $article.text().trim();
+      if (articleText && articleText.length > 200) {
+        return this.cleanText(articleText.substring(0, 10000));
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -808,19 +1110,19 @@ export class StepStoneScraper extends BaseScraper {
 
       // Look for job title patterns
       const titleMatch = stateStr.match(/"(?:stellenangebotsTitel|title|jobTitle)"\s*:\s*"([^"]+)"/);
-      if (titleMatch) title = titleMatch[1];
+      if (titleMatch) title = this.cleanText(titleMatch[1]);
 
       // Look for company patterns
       const companyMatch = stateStr.match(/"(?:companyName|firma|employer)"\s*:\s*"([^"]+)"/);
-      if (companyMatch) company = companyMatch[1];
+      if (companyMatch) company = this.cleanText(companyMatch[1]);
 
       // Look for location patterns
       const locationMatch = stateStr.match(/"(?:location|arbeitsort|city)"\s*:\s*"([^"]+)"/);
-      if (locationMatch) location = locationMatch[1];
+      if (locationMatch) location = this.cleanText(locationMatch[1]);
 
       // Look for description
       const descMatch = stateStr.match(/"(?:description|stellenbeschreibung|textSnippet)"\s*:\s*"([^"]{50,})"/);
-      if (descMatch) description = descMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+      if (descMatch) description = this.cleanText(descMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"'));
 
       // Look for ID
       const idMatch = stateStr.match(/"(?:id|jobId|referenceNumber)"\s*:\s*"?(\d+)"?/);
