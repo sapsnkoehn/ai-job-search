@@ -37,6 +37,7 @@ export type {
   UpdateSettingsResponse,
   // Listing types
   JobSource,
+  ScraperSource,
   ListingStatus,
   EmploymentType,
   ExperienceLevel,
@@ -79,6 +80,7 @@ export type {
 export {
   USER_ROLES,
   JOB_SOURCES,
+  SCRAPER_SOURCES,
   LISTING_STATUSES,
   EMPLOYMENT_TYPES,
   EXPERIENCE_LEVELS,

@@ -54,6 +54,7 @@ export {
 // Listing types
 export type {
   JobSource,
+  ScraperSource,
   ListingStatus,
   EmploymentType,
   ExperienceLevel,
@@ -73,6 +74,7 @@ export type {
 } from './listings';
 export {
   JOB_SOURCES,
+  SCRAPER_SOURCES,
   LISTING_STATUSES,
   EMPLOYMENT_TYPES,
   EXPERIENCE_LEVELS,

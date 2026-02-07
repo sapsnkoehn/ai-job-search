@@ -5,11 +5,15 @@ import type {
   Listing,
   ListingFilters,
   ListingStatus,
+  ListListingsQuery,
   PaginationMeta,
   UpdateListingRequest,
 } from '@/types';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
+
+// Parameters that can be passed to fetchListings beyond the stored filters
+type FetchListingsParams = Partial<Pick<ListListingsQuery, 'sortBy' | 'sortOrder'>>;
 
 export const useListingsStore = defineStore('listings', () => {
   // State
@@ -40,7 +44,7 @@ export const useListingsStore = defineStore('listings', () => {
   );
 
   // Actions
-  async function fetchListings(params: listingsApi.ListingUpdateData = {}): Promise<void> {
+  async function fetchListings(params: FetchListingsParams = {}): Promise<void> {
     loading.value = true;
     error.value = null;
 
@@ -52,7 +56,8 @@ export const useListingsStore = defineStore('listings', () => {
         source: filters.value.source,
         search: filters.value.search,
         minScore: filters.value.minScore,
-        ...params,
+        sortBy: params.sortBy,
+        sortOrder: params.sortOrder,
       });
 
       // Backend returns { listings, pagination, stats } directly

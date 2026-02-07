@@ -40,11 +40,10 @@ const statusOptions = [
   { label: 'All Statuses', value: undefined },
   { label: 'New', value: 'new' },
   { label: 'Viewed', value: 'viewed' },
+  { label: 'Saved', value: 'saved' },
   { label: 'Applied', value: 'applied' },
-  { label: 'Interviewing', value: 'interviewing' },
-  { label: 'Offered', value: 'offered' },
   { label: 'Rejected', value: 'rejected' },
-  { label: 'Withdrawn', value: 'withdrawn' },
+  { label: 'Archived', value: 'archived' },
 ];
 
 // Generate source options from JOB_SOURCES constant
@@ -54,6 +53,16 @@ const sourceOptions = [
     label: source.charAt(0).toUpperCase() + source.slice(1),
     value: source,
   })),
+];
+
+// Min AI Score options
+const minScoreOptions = [
+  { label: 'Any Score', value: undefined },
+  { label: '25+', value: 25 },
+  { label: '50+', value: 50 },
+  { label: '70+', value: 70 },
+  { label: '80+', value: 80 },
+  { label: '90+', value: 90 },
 ];
 
 function applyFilters() {
@@ -119,6 +128,17 @@ function handleSearchInput(event: Event) {
         />
       </div>
 
+      <div class="filter-group">
+        <Dropdown
+          v-model="localFilters.minScore"
+          :options="minScoreOptions"
+          optionLabel="label"
+          optionValue="value"
+          placeholder="Min Score"
+          class="filter-dropdown"
+        />
+      </div>
+
       <div class="filter-actions">
         <Button
           label="Apply"
@@ -170,7 +190,7 @@ function handleSearchInput(event: Event) {
 }
 
 .filter-dropdown {
-  min-width: 150px;
+  min-width: 130px;
 }
 
 .filter-actions {

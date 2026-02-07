@@ -12,7 +12,7 @@ import { jobSources, listingStatuses } from '../../db/schema/listings';
  */
 export const listListingsQuerySchema = z.object({
   page: z.coerce.number().min(1).default(1),
-  limit: z.coerce.number().min(1).max(100).default(20),
+  limit: z.coerce.number().min(1).max(1000).default(20),
   status: z.enum(listingStatuses).optional(),
   source: z.enum(jobSources).optional(),
   search: z.string().max(255).optional(),

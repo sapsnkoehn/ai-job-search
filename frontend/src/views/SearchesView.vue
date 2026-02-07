@@ -3,7 +3,7 @@ import AppHeader from '@/components/layout/AppHeader.vue';
 import { useJobsStore } from '@/stores/jobs';
 import { useSearchesStore } from '@/stores/searches';
 import type { CreateSearchRequest, JobResponse, SavedSearch, UpdateSearchRequest } from '@/types';
-import { JOB_SOURCES, SCHEDULE_OPTIONS } from '@/types';
+import { SCRAPER_SOURCES, SCHEDULE_OPTIONS } from '@/types';
 import Badge from 'primevue/badge';
 import Button from 'primevue/button';
 import Card from 'primevue/card';
@@ -56,7 +56,7 @@ const editForm = ref({
   maxPages: 2,
 });
 
-const sourceOptions = JOB_SOURCES.map((source) => ({
+const sourceOptions = SCRAPER_SOURCES.map((source) => ({
   label: source.charAt(0).toUpperCase() + source.slice(1),
   value: source,
 }));
@@ -194,7 +194,7 @@ async function handleCreate() {
       location: newSearch.value.location || undefined,
       maxPages: newSearch.value.maxPages,
     },
-    sources: newSearch.value.sources as (typeof JOB_SOURCES)[number][],
+    sources: newSearch.value.sources as (typeof SCRAPER_SOURCES)[number][],
     schedule: newSearch.value.schedule,
     isActive: newSearch.value.isActive,
     notifyOnResults: newSearch.value.notifyOnResults,
@@ -257,7 +257,7 @@ async function handleUpdate() {
       location: editForm.value.location || undefined,
       maxPages: editForm.value.maxPages,
     },
-    sources: editForm.value.sources as (typeof JOB_SOURCES)[number][],
+    sources: editForm.value.sources as (typeof SCRAPER_SOURCES)[number][],
     schedule: editForm.value.schedule as (typeof SCHEDULE_OPTIONS)[number],
     isActive: editForm.value.isActive,
     notifyOnResults: editForm.value.notifyOnResults,

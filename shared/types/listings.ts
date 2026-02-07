@@ -28,6 +28,18 @@ export const JOB_SOURCES = [
 export type JobSource = (typeof JOB_SOURCES)[number];
 
 /**
+ * Scraper sources - JOB_SOURCES without 'manual'
+ * Used for saved searches where only scraper sources are valid
+ */
+export const SCRAPER_SOURCES = [
+  'adzuna',
+  'arbeitsagentur',
+  'careerjet',
+  'stepstone',
+] as const;
+export type ScraperSource = (typeof SCRAPER_SOURCES)[number];
+
+/**
  * Listing status enum values (user's tracking status)
  */
 export const LISTING_STATUSES = [

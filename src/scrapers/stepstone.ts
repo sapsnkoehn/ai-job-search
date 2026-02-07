@@ -72,8 +72,9 @@ export class StepStoneScraper extends BaseScraper {
   /**
    * Clean text by removing CSS rules and normalizing whitespace
    * This handles cases where inline <style> content gets captured in text extraction
+   * Overrides base cleanText to add CSS-specific cleaning for StepStone's HTML
    */
-  private cleanText(text: string): string {
+  protected override cleanText(text: string): string {
     // Remove CSS rules like .class-name{...}
     let cleaned = text.replace(/\.[a-zA-Z0-9_-]+\{[^}]*\}/g, '');
     // Remove any remaining CSS-like content (e.g., @media rules, bare selectors)

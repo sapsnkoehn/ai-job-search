@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import AppHeader from '@/components/layout/AppHeader.vue';
 import ListingFilters from '@/components/listings/ListingFilters.vue';
+import { usePersistedState } from '@/composables/usePersistedState';
 import { useListingsStore } from '@/stores/listings';
-import type { Listing, ListingFilters as ListingFiltersType, ListingStatus } from '@/types';
+import type { Listing, ListingFilters as ListingFiltersType, ListingStatus, ListListingsQuery } from '@/types';
 import Button from 'primevue/button';
 import Column from 'primevue/column';
 import DataTable from 'primevue/datatable';
+import type { DataTableSortEvent } from 'primevue/datatable';
 import Dropdown from 'primevue/dropdown';
 import Paginator from 'primevue/paginator';
 import Tag from 'primevue/tag';
@@ -20,8 +22,20 @@ const toast = useToast();
 const confirm = useConfirm();
 const listingsStore = useListingsStore();
 
-const filters = ref<ListingFiltersType>({});
+// API sort field type
+type SortByField = NonNullable<ListListingsQuery['sortBy']>;
+
+// Persisted UI state
+const persistedPageSize = usePersistedState('listings_pageSize', 20);
+const persistedSortField = usePersistedState<SortByField>('listings_sortField', 'createdAt');
+const persistedSortOrder = usePersistedState<'asc' | 'desc'>('listings_sortOrder', 'desc');
+const persistedFilters = usePersistedState<ListingFiltersType>('listings_filters', {});
+
+// Local state
+const filters = ref<ListingFiltersType>({ ...persistedFilters.value });
 const selectedListings = ref<Listing[]>([]);
+const sortField = ref<string>(persistedSortField.value);
+const sortOrder = ref<1 | -1>(persistedSortOrder.value === 'desc' ? -1 : 1);
 
 const bulkStatusOptions = [
   { label: 'Mark as New', value: 'new' },
@@ -32,11 +46,27 @@ const bulkStatusOptions = [
   { label: 'Mark as Archived', value: 'archived' },
 ];
 
+// Page size options including 1000
+const pageSizeOptions = [10, 25, 50, 100, 1000];
+
+// Showing X of Y text
+const showingText = computed(() => {
+  const { page, limit, total } = listingsStore.pagination;
+  const start = (page - 1) * limit + 1;
+  const end = Math.min(page * limit, total);
+  if (total === 0) return 'No listings';
+  return `Showing ${start}-${end} of ${total} listings`;
+});
+
 onMounted(async () => {
   // Check for search query param
   if (route.query.search) {
     filters.value.search = route.query.search as string;
   }
+  
+  // Apply persisted page size
+  listingsStore.setPageSize(persistedPageSize.value);
+  
   await loadListings();
 });
 
@@ -50,9 +80,40 @@ watch(
   }
 );
 
+// Watch for filter changes to persist them
+watch(
+  filters,
+  (newFilters) => {
+    persistedFilters.value = { ...newFilters };
+  },
+  { deep: true }
+);
+
 async function loadListings() {
   listingsStore.setFilters(filters.value);
-  await listingsStore.fetchListings();
+  
+  // Pass sort params to store
+  const sortBy = mapSortFieldToApi(sortField.value);
+  const sortOrderApi: 'asc' | 'desc' = sortOrder.value === -1 ? 'desc' : 'asc';
+  
+  await listingsStore.fetchListings({
+    sortBy,
+    sortOrder: sortOrderApi,
+  });
+}
+
+// Map DataTable sort field to API sort field
+function mapSortFieldToApi(field: string): SortByField {
+  const fieldMap: Record<string, SortByField> = {
+    title: 'title',
+    company: 'company',
+    relevanceScore: 'relevanceScore',
+    createdAt: 'createdAt',
+    postedAt: 'postedAt',
+    salaryMax: 'salaryMax',
+  };
+  
+  return fieldMap[field] || 'createdAt';
 }
 
 function handleFiltersApply(newFilters: ListingFiltersType) {
@@ -74,6 +135,24 @@ function handleRowClick(event: { data: Listing }) {
 function onPageChange(event: { page: number; rows: number }) {
   listingsStore.setPage(event.page + 1);
   listingsStore.setPageSize(event.rows);
+  
+  // Persist page size
+  persistedPageSize.value = event.rows;
+  
+  loadListings();
+}
+
+// Handle server-side sorting
+function onSort(event: DataTableSortEvent) {
+  sortField.value = (event.sortField as string) || 'createdAt';
+  sortOrder.value = event.sortOrder === 1 ? 1 : -1;
+  
+  // Persist sort settings
+  persistedSortField.value = mapSortFieldToApi(sortField.value);
+  persistedSortOrder.value = sortOrder.value === -1 ? 'desc' : 'asc';
+  
+  // Reset to page 1 when sorting changes
+  listingsStore.setPage(1);
   loadListings();
 }
 
@@ -124,6 +203,8 @@ async function handleBulkStatusChange(status: ListingStatus) {
       life: 3000,
     });
     selectedListings.value = [];
+    // Refresh the list to get updated data
+    await loadListings();
   } else {
     toast.add({
       severity: 'error',
@@ -167,6 +248,8 @@ function handleBulkDelete() {
           life: 3000,
         });
         selectedListings.value = [];
+        // Refresh the list after deletion
+        await listingsStore.fetchListings();
       } else {
         toast.add({
           severity: 'error',
@@ -192,7 +275,7 @@ const hasSelection = computed(() => selectedListings.value.length > 0);
         <div class="page-header">
           <div class="header-left">
             <h1>Job Listings</h1>
-            <p>{{ listingsStore.pagination.total }} total listings</p>
+            <p class="total-count">{{ showingText }}</p>
           </div>
         </div>
 
@@ -242,6 +325,8 @@ const hasSelection = computed(() => selectedListings.value.length > 0);
         <div class="table-container">
           <DataTable
             v-model:selection="selectedListings"
+            v-model:sortField="sortField"
+            v-model:sortOrder="sortOrder"
             :value="listingsStore.listings"
             :loading="listingsStore.loading"
             dataKey="id"
@@ -249,7 +334,9 @@ const hasSelection = computed(() => selectedListings.value.length > 0);
             scrollable
             scrollHeight="flex"
             class="listings-table"
+            :lazy="true"
             @row-click="handleRowClick"
+            @sort="onSort"
           >
             <Column selectionMode="multiple" headerStyle="width: 3rem" />
             
@@ -262,7 +349,7 @@ const hasSelection = computed(() => selectedListings.value.length > 0);
               </template>
             </Column>
             
-            <Column field="location" header="Location" sortable style="min-width: 150px">
+            <Column field="location" header="Location" style="min-width: 150px">
               <template #body="{ data }">
                 <div class="location-cell">
                   <i class="pi pi-map-marker"></i>
@@ -271,13 +358,13 @@ const hasSelection = computed(() => selectedListings.value.length > 0);
               </template>
             </Column>
             
-            <Column field="source" header="Source" sortable style="min-width: 100px">
+            <Column field="source" header="Source" style="min-width: 100px">
               <template #body="{ data }">
                 <span class="source-badge">{{ data.source }}</span>
               </template>
             </Column>
             
-            <Column field="status" header="Status" sortable style="min-width: 120px">
+            <Column field="status" header="Status" style="min-width: 120px">
               <template #body="{ data }">
                 <Tag :value="data.status" :severity="getStatusSeverity(data.status)" />
               </template>
@@ -312,7 +399,7 @@ const hasSelection = computed(() => selectedListings.value.length > 0);
           :rows="listingsStore.pagination.limit"
           :totalRecords="listingsStore.pagination.total"
           :first="(listingsStore.pagination.page - 1) * listingsStore.pagination.limit"
-          :rowsPerPageOptions="[10, 20, 50, 100]"
+          :rowsPerPageOptions="pageSizeOptions"
           @page="onPageChange"
         />
       </div>
@@ -349,7 +436,7 @@ const hasSelection = computed(() => selectedListings.value.length > 0);
   margin: 0 0 0.25rem 0;
 }
 
-.header-left p {
+.header-left .total-count {
   color: #64748b;
   margin: 0;
   font-size: 0.875rem;
