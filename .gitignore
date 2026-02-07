@@ -56,3 +56,8 @@ bun.lockb
 # Cache
 .cache/
 .parcel-cache/
+
+# Deployment helper sensitive files
+deployment_helper/.env
+deployment_helper/state.json
+deployment_helper/__pycache__/
