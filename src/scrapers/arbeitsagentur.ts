@@ -2,6 +2,9 @@
  * Arbeitsagentur Job Scraper
  * Uses the Bundesagentur für Arbeit (German Employment Agency) REST API
  * API Documentation: https://jobsuche.api.bund.dev/
+ *
+ * Important: The job details endpoint requires base64-encoded reference numbers.
+ * See: https://github.com/wunderfrucht/jobsuche for implementation details.
  */
 
 import type { JobSource } from '../db/schema/listings';
@@ -42,6 +45,45 @@ interface ArbeitsagenturResponse {
 }
 
 /**
+ * Job details API response (different field names than search API!)
+ * Endpoint: /pc/v4/jobdetails/{base64EncodedRefnr}
+ */
+interface ArbeitsagenturJobDetails {
+  referenznummer: string;
+  stellenangebotsTitel: string;
+  stellenangebotsBeschreibung: string;
+  stellenangebotsart?: string;
+  firma: string;
+  arbeitgeberKundennummerHash?: string;
+  hauptberuf?: string;
+  arbeitszeitVollzeit?: boolean;
+  verguetungsangabe?: string;
+  vertragsdauer?: string;
+  eintrittszeitraum?: { von?: string; bis?: string };
+  veroeffentlichungszeitraum?: { von?: string; bis?: string };
+  datumErsteVeroeffentlichung?: string;
+  aenderungsdatum?: string;
+  istBetreut?: boolean;
+  istBehinderungGefordert?: boolean;
+  istGeringfuegigeBeschaeftigung?: boolean;
+  istArbeitnehmerUeberlassung?: boolean;
+  istPrivateArbeitsvermittlung?: boolean;
+  quereinstiegGeeignet?: boolean;
+  allianzpartnerName?: string;
+  allianzpartnerUrl?: string;
+  stellenlokationen?: Array<{
+    adresse?: {
+      ort?: string;
+      region?: string;
+      land?: string;
+      plz?: string;
+    };
+    breite?: number;
+    laenge?: number;
+  }>;
+}
+
+/**
  * Default configuration for Arbeitsagentur scraper
  */
 export const defaultArbeitsagenturConfig: Partial<ScraperConfig> = {
@@ -52,6 +94,18 @@ export const defaultArbeitsagenturConfig: Partial<ScraperConfig> = {
   timeout: 30000,
   baseUrl: 'https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/jobs',
 };
+
+/**
+ * Base URL for job details endpoint (different from search endpoint)
+ */
+const JOB_DETAILS_BASE_URL =
+  'https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/jobdetails';
+
+/**
+ * User-Agent required by some Arbeitsagentur endpoints
+ */
+const IOS_USER_AGENT =
+  'Jobsuche/2.9.2 (de.arbeitsagentur.jobboerse; build:1077; iOS 15.1.0) Alamofire/5.4.4';
 
 /**
  * Arbeitsagentur Job Scraper
@@ -104,6 +158,7 @@ export class ArbeitsagenturScraper extends BaseScraper {
             // The Arbeitsagentur API requires this specific client ID
             // See: https://jobsuche.api.bund.dev/
             'X-API-Key': this.config.apiKey || 'jobboerse-jobsuche',
+            'User-Agent': IOS_USER_AGENT,
           };
 
           const response = await this.fetchWithRetry(url, { headers });
@@ -132,11 +187,36 @@ export class ArbeitsagenturScraper extends BaseScraper {
             console.log(`[${this.name}] Total jobs found: ${totalFound}`);
           }
 
-          // Map jobs to our format
+          // Map jobs to our format and fetch full descriptions
           if (data.stellenangebote) {
-            const pageJobs = data.stellenangebote.map((job) => this.mapJob(job));
-            jobs.push(...pageJobs);
-            console.log(`[${this.name}] Page ${page}: found ${pageJobs.length} jobs`);
+            console.log(
+              `[${this.name}] Page ${page}: found ${data.stellenangebote.length} jobs, fetching details...`
+            );
+
+            for (const job of data.stellenangebote) {
+              // Fetch full job details including description
+              const details = await this.fetchJobDetailsFromApi(job.refnr);
+
+              // Merge details into job object
+              if (details) {
+                job.stellenbeschreibung = details.stellenangebotsBeschreibung;
+                // Update additional fields from details if available
+                if (details.vertragsdauer) {
+                  job.befristung = details.vertragsdauer;
+                }
+                if (details.verguetungsangabe && details.verguetungsangabe !== 'KEINE_ANGABEN') {
+                  job.verguetung = details.verguetungsangabe;
+                }
+              }
+
+              const mappedJob = this.mapJob(job);
+              jobs.push(mappedJob);
+
+              // Rate limit between detail requests (1.5 seconds)
+              await this.delayBetweenPages(1500);
+            }
+
+            console.log(`[${this.name}] Page ${page}: processed ${data.stellenangebote.length} jobs`);
           }
           pagesScraped++;
 
@@ -181,6 +261,42 @@ export class ArbeitsagenturScraper extends BaseScraper {
       duration: Date.now() - startTime,
       source: this.source,
     };
+  }
+
+  /**
+   * Fetch full job details from the details API
+   * The API requires the reference number to be base64 encoded
+   */
+  private async fetchJobDetailsFromApi(refnr: string): Promise<ArbeitsagenturJobDetails | null> {
+    try {
+      // Base64 encode the reference number (required by the API)
+      const encodedRefnr = Buffer.from(refnr).toString('base64');
+      const url = `${JOB_DETAILS_BASE_URL}/${encodedRefnr}`;
+
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'X-API-Key': this.config.apiKey || 'jobboerse-jobsuche',
+        'User-Agent': IOS_USER_AGENT,
+      };
+
+      const response = await this.fetchWithRetry(url, { headers });
+
+      if (!response.ok) {
+        // Don't log 404s as errors - job may have been removed
+        if (response.status !== 404) {
+          console.warn(`[${this.name}] Failed to fetch details for ${refnr}: ${response.status}`);
+        }
+        return null;
+      }
+
+      return (await response.json()) as ArbeitsagenturJobDetails;
+    } catch (error) {
+      console.warn(
+        `[${this.name}] Error fetching details for ${refnr}:`,
+        error instanceof Error ? error.message : 'Unknown error'
+      );
+      return null;
+    }
   }
 
   /**
@@ -291,24 +407,49 @@ export class ArbeitsagenturScraper extends BaseScraper {
   }
 
   /**
-   * Get details for a specific job by ID
+   * Get details for a specific job by ID (refnr)
+   * Public method for fetching a single job's full details
    */
   async getJobDetails(jobId: string): Promise<JobListing | null> {
     try {
-      const url = `${this.config.baseUrl}/${jobId}`;
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-        'X-API-Key': this.config.apiKey || 'jobboerse-jobsuche',
-      };
+      const details = await this.fetchJobDetailsFromApi(jobId);
 
-      const response = await this.fetchWithRetry(url, { headers });
-
-      if (!response.ok) {
+      if (!details) {
         return null;
       }
 
-      const job = (await response.json()) as ArbeitsagenturJob;
-      return this.mapJob(job);
+      // Build location from details
+      const locationParts: string[] = [];
+      const firstLocation = details.stellenlokationen?.[0]?.adresse;
+      if (firstLocation?.ort) locationParts.push(firstLocation.ort);
+      if (firstLocation?.region && firstLocation.region !== firstLocation.ort) {
+        locationParts.push(firstLocation.region);
+      }
+      const location = locationParts.join(', ');
+
+      // Map details to JobListing format
+      return this.normalizeJob({
+        externalId: details.referenznummer,
+        title: details.stellenangebotsTitel,
+        company: details.firma || 'Nicht angegeben',
+        location,
+        datePosted: details.datumErsteVeroeffentlichung || new Date().toISOString(),
+        link: `https://www.arbeitsagentur.de/jobsuche/suche?id=${details.referenznummer}`,
+        snippet: this.truncateText(details.stellenangebotsBeschreibung || '', 500),
+        fullText: details.stellenangebotsBeschreibung,
+        salary: this.parseSalary(
+          details.verguetungsangabe !== 'KEINE_ANGABEN' ? details.verguetungsangabe : undefined
+        ),
+        isRemote: false, // Not available in details response
+        metadata: {
+          refnr: details.referenznummer,
+          beruf: details.hauptberuf,
+          befristung: details.vertragsdauer,
+          arbeitszeitVollzeit: details.arbeitszeitVollzeit,
+          istBetreut: details.istBetreut,
+          allianzpartner: details.allianzpartnerName,
+        },
+      });
     } catch {
       return null;
     }
