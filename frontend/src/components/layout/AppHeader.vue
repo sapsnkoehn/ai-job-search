@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import JobStatusPanel from '@/components/jobs/JobStatusPanel.vue';
 import { useAuthStore } from '@/stores/auth';
 import { useJobsStore } from '@/stores/jobs';
 import { useListingsStore } from '@/stores/listings';
@@ -102,9 +101,6 @@ function navigateTo(path: string) {
 
       <!-- Right side actions -->
       <div class="header-actions">
-        <!-- Job Status Panel -->
-        <JobStatusPanel />
-
         <!-- User Menu -->
         <div class="user-section">
           <Button
