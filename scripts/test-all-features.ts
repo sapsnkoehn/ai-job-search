@@ -1,19 +1,19 @@
 /**
  * Comprehensive Test Script for All Scrapers and AI Classification
- * 
+ *
  * Tests:
  * 1. Each scraper individually with real searches
  * 2. AI classification service
- * 
+ *
  * Run with: bun run scripts/test-all-features.ts
  */
 
 import { ScraperFactory } from '../src/scrapers/factory';
-import type { ScraperType, ScraperResult } from '../src/scrapers/types';
-import { 
-  ClassificationService, 
-  type ListingInput, 
-  type UserPreferencesInput 
+import type { ScraperResult, ScraperType } from '../src/scrapers/types';
+import {
+  ClassificationService,
+  type ListingInput,
+  type UserPreferencesInput,
 } from '../src/services/classification.service';
 
 // ============================================================================
@@ -119,13 +119,10 @@ function printSubHeader(title: string): void {
 // Scraper Tests
 // ============================================================================
 
-async function testScraper(
-  factory: ScraperFactory,
-  type: ScraperType
-): Promise<ScraperTestResult> {
+async function testScraper(factory: ScraperFactory, type: ScraperType): Promise<ScraperTestResult> {
   const startTime = Date.now();
   const scraper = factory.get(type);
-  
+
   if (!scraper) {
     return {
       name: type,
@@ -151,20 +148,18 @@ async function testScraper(
   try {
     console.log(`  Testing ${scraper.name}...`);
     const result: ScraperResult = await scraper.search(TEST_SEARCH_PARAMS);
-    
+
     const success = result.jobs.length > 0 || result.errors.length === 0;
     const sampleJob = result.jobs[0];
-    
+
     return {
       name: scraper.name,
       success,
       jobCount: result.jobs.length,
       sampleTitle: sampleJob?.title,
       sampleCompany: sampleJob?.company,
-      error: result.errors.length > 0 
-        ? result.errors.map(e => e.message).join('; ') 
-        : undefined,
-      duration: result.duration || (Date.now() - startTime),
+      error: result.errors.length > 0 ? result.errors.map((e) => e.message).join('; ') : undefined,
+      duration: result.duration || Date.now() - startTime,
       available: true,
     };
   } catch (error) {
@@ -186,9 +181,9 @@ async function runScraperTests(factory: ScraperFactory): Promise<ScraperTestResu
   for (const type of types) {
     const result = await testScraper(factory, type);
     results.push(result);
-    
+
     // Small delay between scrapers to be nice to rate limits
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 
   return results;
@@ -196,19 +191,20 @@ async function runScraperTests(factory: ScraperFactory): Promise<ScraperTestResu
 
 function printScraperResults(results: ScraperTestResult[]): void {
   printHeader('SCRAPER TESTS');
-  
+
   for (const result of results) {
     const statusIcon = result.success ? '\u2705' : '\u274C';
     const statusText = result.success ? 'PASS' : 'FAIL';
-    
+
     let line = `${result.name}: ${statusIcon} ${statusText}`;
-    
+
     if (result.success && result.jobCount > 0) {
       line += ` (${result.jobCount} jobs found)`;
       if (result.sampleTitle) {
-        const truncatedTitle = result.sampleTitle.length > 40 
-          ? result.sampleTitle.substring(0, 37) + '...'
-          : result.sampleTitle;
+        const truncatedTitle =
+          result.sampleTitle.length > 40
+            ? result.sampleTitle.substring(0, 37) + '...'
+            : result.sampleTitle;
         line += ` - "${truncatedTitle}"`;
       }
     } else if (!result.available) {
@@ -218,13 +214,13 @@ function printScraperResults(results: ScraperTestResult[]): void {
     } else if (result.jobCount === 0) {
       line += ` - No jobs found (might be normal for specific search)`;
     }
-    
+
     console.log(line);
   }
-  
+
   // Summary
-  const passed = results.filter(r => r.success).length;
-  const available = results.filter(r => r.available).length;
+  const passed = results.filter((r) => r.success).length;
+  const available = results.filter((r) => r.available).length;
   console.log(`\nSummary: ${passed}/${available} available scrapers passed`);
 }
 
@@ -234,10 +230,10 @@ function printScraperResults(results: ScraperTestResult[]): void {
 
 async function testClassification(): Promise<ClassificationTestResult> {
   const service = new ClassificationService();
-  
+
   // Check if API is available
   const apiConnected = service.isAvailable();
-  
+
   if (!apiConnected) {
     return {
       apiConnected: false,
@@ -249,7 +245,7 @@ async function testClassification(): Promise<ClassificationTestResult> {
   try {
     console.log('  Testing classification with mock listing...');
     const result = await service.classifyListing(MOCK_LISTING, MOCK_PREFERENCES);
-    
+
     return {
       apiConnected: true,
       classificationSuccess: true,
@@ -269,16 +265,16 @@ async function testClassification(): Promise<ClassificationTestResult> {
 async function testFallbackClassification(): Promise<ClassificationTestResult> {
   // Test the fallback classification (without API)
   const service = new ClassificationService();
-  
+
   try {
     console.log('  Testing fallback classification (keyword matching)...');
     // Force fallback by using createFallbackClassification indirectly
     // We'll test with a custom service that has no API key
-    
+
     // The fallback is automatically used when API fails or is unavailable
     // For testing, we'll check if the service handles errors gracefully
     const result = await service.classifyWithRetry(MOCK_LISTING, MOCK_PREFERENCES, 1, 100);
-    
+
     return {
       apiConnected: service.isAvailable(),
       classificationSuccess: true,
@@ -300,16 +296,16 @@ function printClassificationResults(
   fallbackResult: ClassificationTestResult
 ): void {
   printHeader('AI CLASSIFICATION TEST');
-  
+
   // API Connection Status
   const apiIcon = result.apiConnected ? '\u2705' : '\u274C';
   console.log(`OpenAI API: ${apiIcon} ${result.apiConnected ? 'Connected' : 'Not Connected'}`);
-  
+
   if (result.apiConnected) {
     // Main classification result
     const classIcon = result.classificationSuccess ? '\u2705' : '\u274C';
     console.log(`Classification: ${classIcon} ${result.classificationSuccess ? 'PASS' : 'FAIL'}`);
-    
+
     if (result.classificationSuccess) {
       console.log(`  - Relevance Score: ${result.relevanceScore}`);
       if (result.matchReasons?.length) {
@@ -323,16 +319,20 @@ function printClassificationResults(
     }
   } else {
     console.log(`  - Note: ${result.error || 'Set OPENAI_API_KEY to enable AI classification'}`);
-    
+
     // Show fallback results
     printSubHeader('Fallback Classification (Keyword Matching)');
     const fallbackIcon = fallbackResult.classificationSuccess ? '\u2705' : '\u274C';
-    console.log(`Fallback: ${fallbackIcon} ${fallbackResult.classificationSuccess ? 'PASS' : 'FAIL'}`);
-    
+    console.log(
+      `Fallback: ${fallbackIcon} ${fallbackResult.classificationSuccess ? 'PASS' : 'FAIL'}`
+    );
+
     if (fallbackResult.classificationSuccess) {
       console.log(`  - Relevance Score: ${fallbackResult.relevanceScore}`);
       if (fallbackResult.matchReasons?.length) {
-        console.log(`  - Match Reasons: ${JSON.stringify(fallbackResult.matchReasons.slice(0, 3))}`);
+        console.log(
+          `  - Match Reasons: ${JSON.stringify(fallbackResult.matchReasons.slice(0, 3))}`
+        );
       }
       if (fallbackResult.suggestedTags?.length) {
         console.log(`  - Suggested Tags: ${JSON.stringify(fallbackResult.suggestedTags)}`);
@@ -350,7 +350,7 @@ async function main(): Promise<void> {
   console.log('*'.repeat(60));
   console.log('*  AI JOB SEARCH - COMPREHENSIVE FEATURE TEST');
   console.log('*'.repeat(60));
-  
+
   // Show configuration
   printSubHeader('Environment Configuration');
   console.log(`ADZUNA_APP_KEY: ${process.env.ADZUNA_APP_KEY ? 'SET' : 'NOT SET'}`);
@@ -380,27 +380,28 @@ async function main(): Promise<void> {
 
   // Final Summary
   printHeader('FINAL SUMMARY');
-  
-  const scrapersPassed = scraperResults.filter(r => r.success).length;
-  const scrapersAvailable = scraperResults.filter(r => r.available).length;
-  const classificationOk = classificationResult.classificationSuccess || fallbackResult.classificationSuccess;
-  
+
+  const scrapersPassed = scraperResults.filter((r) => r.success).length;
+  const scrapersAvailable = scraperResults.filter((r) => r.available).length;
+  const classificationOk =
+    classificationResult.classificationSuccess || fallbackResult.classificationSuccess;
+
   console.log(`Scrapers: ${scrapersPassed}/${scrapersAvailable} passed`);
   console.log(`Classification: ${classificationOk ? '\u2705 Working' : '\u274C Failed'}`);
-  
+
   // List any issues that need fixing
   const issues: string[] = [];
-  
+
   for (const result of scraperResults) {
     if (!result.success && result.available) {
       issues.push(`${result.name}: ${result.error || 'Unknown error'}`);
     }
   }
-  
+
   if (!classificationResult.classificationSuccess && !fallbackResult.classificationSuccess) {
     issues.push(`Classification: ${classificationResult.error || 'Unknown error'}`);
   }
-  
+
   if (issues.length > 0) {
     console.log('\nIssues to investigate:');
     for (const issue of issues) {
@@ -409,7 +410,7 @@ async function main(): Promise<void> {
   } else {
     console.log('\n\u2705 All available features are working correctly!');
   }
-  
+
   // Exit code based on results
   const allPassed = scrapersPassed === scrapersAvailable && classificationOk;
   process.exit(allPassed ? 0 : 1);

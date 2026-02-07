@@ -2,7 +2,7 @@
 import { useJobsStore } from '@/stores/jobs';
 import Badge from 'primevue/badge';
 import Button from 'primevue/button';
-import OverlayPanel from 'primevue/overlaypanel';
+import type OverlayPanel from 'primevue/overlaypanel';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import JobStatusItem from './JobStatusItem.vue';
 

@@ -1,12 +1,23 @@
 <script setup lang="ts">
 import AppHeader from '@/components/layout/AppHeader.vue';
+import { 
+  debugScrapeListing, 
+  type DebugScrapeResponse, 
+  getClassificationPrompts, 
+  type ClassificationPromptsResponse,
+  debugReclassifyListing,
+  type DebugReclassifyResponse
+} from '@/api/listings';
 import { useListingsStore } from '@/stores/listings';
 import type { ListingStatus } from '@/types';
 import Button from 'primevue/button';
 import Card from 'primevue/card';
 import Dropdown from 'primevue/dropdown';
+import Panel from 'primevue/panel';
 import Tag from 'primevue/tag';
 import Textarea from 'primevue/textarea';
+import TabView from 'primevue/tabview';
+import TabPanel from 'primevue/tabpanel';
 import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
 import { computed, onMounted, ref } from 'vue';
@@ -23,6 +34,19 @@ const isEditingNotes = ref(false);
 const isUpdatingStatus = ref(false);
 const isSavingNotes = ref(false);
 const isReclassifying = ref(false);
+
+// Debug scrape state
+const isLoadingDebug = ref(false);
+const debugData = ref<DebugScrapeResponse['debug'] | null>(null);
+const debugError = ref<string | null>(null);
+
+// AI Classification debug state
+const isLoadingAiPrompts = ref(false);
+const aiPromptsData = ref<ClassificationPromptsResponse | null>(null);
+const aiPromptsError = ref<string | null>(null);
+const isRunningAiDebug = ref(false);
+const aiDebugResult = ref<DebugReclassifyResponse['debug'] | null>(null);
+const aiDebugError = ref<string | null>(null);
 
 const statusOptions = [
   { label: 'New', value: 'new' },
@@ -304,6 +328,95 @@ function formatDate(dateString: string): string {
     day: 'numeric',
   });
 }
+
+// Debug scrape functions
+async function fetchDebugData() {
+  if (!listing.value) return;
+  
+  isLoadingDebug.value = true;
+  debugError.value = null;
+  
+  try {
+    const response = await debugScrapeListing(listing.value.id);
+    debugData.value = response.debug;
+  } catch (error) {
+    debugError.value = error instanceof Error ? error.message : 'Failed to fetch debug data';
+    console.error('[ListingDetail] Debug scrape failed:', error);
+  } finally {
+    isLoadingDebug.value = false;
+  }
+}
+
+function clearDebugData() {
+  debugData.value = null;
+  debugError.value = null;
+}
+
+// AI Classification debug functions
+async function fetchAiPrompts() {
+  if (!listing.value) return;
+  
+  isLoadingAiPrompts.value = true;
+  aiPromptsError.value = null;
+  
+  try {
+    const response = await getClassificationPrompts(listing.value.id);
+    aiPromptsData.value = response;
+  } catch (error) {
+    aiPromptsError.value = error instanceof Error ? error.message : 'Failed to fetch prompts';
+    console.error('[ListingDetail] AI prompts fetch failed:', error);
+  } finally {
+    isLoadingAiPrompts.value = false;
+  }
+}
+
+async function runAiDebugClassification() {
+  if (!listing.value) return;
+  
+  isRunningAiDebug.value = true;
+  aiDebugError.value = null;
+  
+  try {
+    const response = await debugReclassifyListing(listing.value.id);
+    aiDebugResult.value = response.debug;
+    
+    // Refresh the listing to show updated score
+    await listingsStore.fetchListing(listing.value.id);
+    
+    toast.add({
+      severity: 'success',
+      summary: 'Classification Complete',
+      detail: `New score: ${response.debug.parsed.relevanceScore}% (${response.debug.totalTimeMs}ms)`,
+      life: 5000,
+    });
+  } catch (error) {
+    aiDebugError.value = error instanceof Error ? error.message : 'Failed to run classification';
+    console.error('[ListingDetail] AI debug classification failed:', error);
+  } finally {
+    isRunningAiDebug.value = false;
+  }
+}
+
+function clearAiDebugData() {
+  aiPromptsData.value = null;
+  aiPromptsError.value = null;
+  aiDebugResult.value = null;
+  aiDebugError.value = null;
+}
+
+function getScoreClass(score: number): string {
+  if (score >= 70) return 'score-high';
+  if (score >= 50) return 'score-medium';
+  return 'score-low';
+}
+
+function getScoreLabel(score: number): string {
+  if (score >= 80) return 'Excellent Match';
+  if (score >= 70) return 'Strong Match';
+  if (score >= 50) return 'Potential Match';
+  if (score >= 30) return 'Weak Match';
+  return 'Low Match';
+}
 </script>
 
 <template>
@@ -419,28 +532,110 @@ function formatDate(dateString: string): string {
                         <span class="meta-value capitalize">{{ listing.source }}</span>
                       </div>
                     </div>
-                    <div class="meta-item" v-if="listing.relevanceScore">
-                      <i class="pi pi-star"></i>
+                    <div class="meta-item" v-if="listing.experienceLevel">
+                      <i class="pi pi-chart-bar"></i>
                       <div class="meta-content">
-                        <span class="meta-label">Match Score</span>
-                        <span class="meta-value match-score">{{ listing.relevanceScore }}%</span>
+                        <span class="meta-label">Experience Level</span>
+                        <span class="meta-value capitalize">{{ listing.experienceLevel }}</span>
                       </div>
                     </div>
-                    <div class="meta-item reclassify-item">
-                      <i class="pi pi-sync"></i>
-                      <div class="meta-content">
-                        <span class="meta-label">AI Classification</span>
-                        <Button
-                          :label="isReclassifying ? 'Reclassifying...' : 'Reclassify'"
-                          icon="pi pi-sparkles"
-                          size="small"
-                          outlined
-                          :loading="isReclassifying"
-                          :disabled="isReclassifying"
-                          @click="handleReclassify"
-                        />
+                  </div>
+                </template>
+              </Card>
+
+              <!-- AI Match Analysis Card (Prominent) -->
+              <Card v-if="listing.relevanceScore !== null" class="ai-analysis-card">
+                <template #title>
+                  <div class="card-title ai-card-title">
+                    <i class="pi pi-sparkles"></i>
+                    <span>AI Match Analysis</span>
+                    <Button
+                      :label="isReclassifying ? 'Reclassifying...' : 'Reclassify'"
+                      icon="pi pi-sync"
+                      size="small"
+                      outlined
+                      :loading="isReclassifying"
+                      :disabled="isReclassifying"
+                      @click="handleReclassify"
+                      class="reclassify-btn"
+                    />
+                  </div>
+                </template>
+                <template #content>
+                  <!-- Score Section -->
+                  <div class="ai-score-section">
+                    <div class="score-display">
+                      <div class="score-badge" :class="getScoreClass(listing.relevanceScore)">
+                        {{ Math.round(listing.relevanceScore) }}
+                      </div>
+                      <div class="score-details">
+                        <span class="score-label-text">{{ getScoreLabel(listing.relevanceScore) }}</span>
+                        <span class="score-out-of">out of 100</span>
                       </div>
                     </div>
+                    <div class="score-bar-container">
+                      <div class="score-bar" :class="getScoreClass(listing.relevanceScore)" :style="{ width: `${listing.relevanceScore}%` }"></div>
+                    </div>
+                  </div>
+
+                  <!-- AI Summary -->
+                  <div v-if="listing.aiSummary" class="ai-summary-section">
+                    <h4 class="section-heading">
+                      <i class="pi pi-file-edit"></i>
+                      AI Summary
+                    </h4>
+                    <p class="ai-summary-text">{{ listing.aiSummary }}</p>
+                  </div>
+
+                  <!-- Match Reasons -->
+                  <div v-if="listing.matchReasons?.length" class="match-reasons-section">
+                    <h4 class="section-heading match-heading">
+                      <i class="pi pi-check-circle"></i>
+                      Why This Matches Your Profile
+                    </h4>
+                    <ul class="reasons-list">
+                      <li v-for="reason in listing.matchReasons" :key="reason">
+                        <i class="pi pi-check"></i>
+                        <span>{{ reason }}</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <!-- Concerns -->
+                  <div v-if="listing.concerns?.length" class="concerns-section">
+                    <h4 class="section-heading concerns-heading">
+                      <i class="pi pi-exclamation-triangle"></i>
+                      Potential Concerns
+                    </h4>
+                    <ul class="concerns-list">
+                      <li v-for="concern in listing.concerns" :key="concern">
+                        <i class="pi pi-info-circle"></i>
+                        <span>{{ concern }}</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <!-- No Analysis Yet -->
+                  <div v-if="!listing.aiSummary && !listing.matchReasons?.length" class="no-analysis">
+                    <p>No detailed analysis available yet. Click "Reclassify" to generate AI insights.</p>
+                  </div>
+                </template>
+              </Card>
+
+              <!-- No Score Yet Card -->
+              <Card v-else class="ai-analysis-card no-score-card">
+                <template #content>
+                  <div class="no-score-content">
+                    <i class="pi pi-sparkles"></i>
+                    <h3>No AI Analysis Yet</h3>
+                    <p>This listing hasn't been analyzed by AI yet.</p>
+                    <Button
+                      label="Run AI Analysis"
+                      icon="pi pi-sparkles"
+                      :loading="isReclassifying"
+                      :disabled="isReclassifying"
+                      @click="handleReclassify"
+                    />
                   </div>
                 </template>
               </Card>
@@ -559,6 +754,304 @@ function formatDate(dateString: string): string {
               </Card>
             </div>
           </div>
+
+          <!-- Debug Section (Expandable) -->
+          <Panel header="Debug Panel" toggleable collapsed class="debug-panel">
+            <template #header>
+              <div class="debug-header">
+                <i class="pi pi-code"></i>
+                <span>Debug Panel</span>
+                <Tag value="Developer" severity="warn" class="debug-tag" />
+              </div>
+            </template>
+            
+            <TabView class="debug-tabs">
+              <!-- Scraper Debug Tab -->
+              <TabPanel value="scraper" header="Scraper Debug">
+                <div class="debug-content">
+                  <div class="debug-actions">
+                    <Button 
+                      label="Fetch Raw Data" 
+                      icon="pi pi-download" 
+                      @click="fetchDebugData"
+                      :loading="isLoadingDebug"
+                      severity="secondary"
+                      outlined
+                    />
+                    <Button 
+                      v-if="debugData"
+                      label="Clear" 
+                      icon="pi pi-times" 
+                      @click="clearDebugData"
+                      severity="secondary"
+                      text
+                    />
+                  </div>
+
+                  <div class="debug-info">
+                    <i class="pi pi-info-circle"></i>
+                    <span>Re-scrapes this job from its original source ({{ listing.source }}) and shows the raw API response. Data is not saved.</span>
+                  </div>
+
+                  <!-- Error state -->
+                  <div v-if="debugError" class="debug-error">
+                    <i class="pi pi-exclamation-triangle"></i>
+                    <span>{{ debugError }}</span>
+                  </div>
+
+                  <!-- Debug output -->
+                  <div v-if="debugData" class="debug-output">
+                    <div class="debug-section">
+                      <h4>
+                        <i class="pi pi-check-circle"></i>
+                        Scraper Info
+                      </h4>
+                      <div class="scraper-info">
+                        <div class="info-item">
+                          <span class="info-label">Scraper:</span>
+                          <span class="info-value">{{ debugData.scraperName }}</span>
+                        </div>
+                        <div class="info-item">
+                          <span class="info-label">Available:</span>
+                          <Tag :value="debugData.scraperAvailable ? 'Yes' : 'No'" :severity="debugData.scraperAvailable ? 'success' : 'danger'" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="debug-section">
+                      <h4>
+                        <i class="pi pi-file"></i>
+                        Parsed Result (from scraper)
+                      </h4>
+                      <pre class="debug-pre">{{ JSON.stringify(debugData.parsed, null, 2) }}</pre>
+                    </div>
+
+                    <div class="debug-section">
+                      <h4>
+                        <i class="pi pi-database"></i>
+                        Stored in Database
+                      </h4>
+                      <pre class="debug-pre">{{ JSON.stringify(debugData.stored, null, 2) }}</pre>
+                    </div>
+
+                    <div v-if="debugData.raw" class="debug-section">
+                      <h4>
+                        <i class="pi pi-server"></i>
+                        Raw API Response
+                      </h4>
+                      <pre class="debug-pre">{{ JSON.stringify(debugData.raw, null, 2) }}</pre>
+                    </div>
+                  </div>
+                </div>
+              </TabPanel>
+
+              <!-- AI Classification Debug Tab -->
+              <TabPanel value="ai" header="AI Classification">
+                <div class="debug-content">
+                  <div class="debug-actions">
+                    <Button 
+                      label="Preview Prompts" 
+                      icon="pi pi-eye" 
+                      @click="fetchAiPrompts"
+                      :loading="isLoadingAiPrompts"
+                      severity="secondary"
+                      outlined
+                    />
+                    <Button 
+                      label="Run Classification (Debug)" 
+                      icon="pi pi-sparkles" 
+                      @click="runAiDebugClassification"
+                      :loading="isRunningAiDebug"
+                      severity="info"
+                      outlined
+                    />
+                    <Button 
+                      v-if="aiPromptsData || aiDebugResult"
+                      label="Clear" 
+                      icon="pi pi-times" 
+                      @click="clearAiDebugData"
+                      severity="secondary"
+                      text
+                    />
+                  </div>
+
+                  <div class="debug-info">
+                    <i class="pi pi-info-circle"></i>
+                    <span>Preview the exact prompts sent to OpenAI or run classification with full debug output including raw API response.</span>
+                  </div>
+
+                  <!-- Error states -->
+                  <div v-if="aiPromptsError" class="debug-error">
+                    <i class="pi pi-exclamation-triangle"></i>
+                    <span>{{ aiPromptsError }}</span>
+                  </div>
+                  <div v-if="aiDebugError" class="debug-error">
+                    <i class="pi pi-exclamation-triangle"></i>
+                    <span>{{ aiDebugError }}</span>
+                  </div>
+
+                  <!-- Prompts Preview -->
+                  <div v-if="aiPromptsData" class="debug-output">
+                    <div class="debug-section">
+                      <h4>
+                        <i class="pi pi-cog"></i>
+                        Configuration
+                      </h4>
+                      <div class="scraper-info">
+                        <div class="info-item">
+                          <span class="info-label">Nano Model:</span>
+                          <span class="info-value">{{ aiPromptsData.prompts.models.nano }}</span>
+                        </div>
+                        <div class="info-item">
+                          <span class="info-label">Full Model:</span>
+                          <span class="info-value">{{ aiPromptsData.prompts.models.full }}</span>
+                        </div>
+                        <div class="info-item">
+                          <span class="info-label">Nano Threshold:</span>
+                          <span class="info-value">{{ aiPromptsData.prompts.settings.nanoThreshold }}</span>
+                        </div>
+                        <div class="info-item">
+                          <span class="info-label">API Key:</span>
+                          <Tag :value="aiPromptsData.apiKeyConfigured ? 'Configured' : 'Missing'" :severity="aiPromptsData.apiKeyConfigured ? 'success' : 'danger'" />
+                        </div>
+                        <div class="info-item">
+                          <span class="info-label">User Preferences:</span>
+                          <Tag :value="aiPromptsData.hasPreferences ? 'Set' : 'Not Set'" :severity="aiPromptsData.hasPreferences ? 'success' : 'warn'" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="debug-section">
+                      <h4>
+                        <i class="pi pi-bolt"></i>
+                        Nano Stage System Prompt
+                      </h4>
+                      <pre class="debug-pre prompt-pre">{{ aiPromptsData.prompts.nano.system }}</pre>
+                    </div>
+
+                    <div class="debug-section">
+                      <h4>
+                        <i class="pi pi-bolt"></i>
+                        Nano Stage User Prompt
+                      </h4>
+                      <pre class="debug-pre prompt-pre">{{ aiPromptsData.prompts.nano.user }}</pre>
+                    </div>
+
+                    <div class="debug-section">
+                      <h4>
+                        <i class="pi pi-star"></i>
+                        Full Stage System Prompt
+                      </h4>
+                      <pre class="debug-pre prompt-pre">{{ aiPromptsData.prompts.full.system }}</pre>
+                    </div>
+
+                    <div class="debug-section">
+                      <h4>
+                        <i class="pi pi-star"></i>
+                        Full Stage User Prompt
+                      </h4>
+                      <pre class="debug-pre prompt-pre">{{ aiPromptsData.prompts.full.user }}</pre>
+                    </div>
+                  </div>
+
+                  <!-- Debug Classification Result -->
+                  <div v-if="aiDebugResult" class="debug-output">
+                    <div class="debug-section result-highlight">
+                      <h4>
+                        <i class="pi pi-check-circle"></i>
+                        Classification Result
+                      </h4>
+                      <div class="result-summary">
+                        <div class="result-score">
+                          <span class="score-label">Score:</span>
+                          <span class="score-value" :class="getScoreClass(aiDebugResult.parsed.relevanceScore)">
+                            {{ aiDebugResult.parsed.relevanceScore }}%
+                          </span>
+                        </div>
+                        <div class="result-meta">
+                          <Tag :value="aiDebugResult.parsed.stage" :severity="aiDebugResult.parsed.stage === 'full' ? 'success' : 'info'" />
+                          <Tag :value="aiDebugResult.parsed.modelUsed" severity="secondary" />
+                          <Tag :value="`${aiDebugResult.totalTimeMs}ms`" severity="secondary" />
+                        </div>
+                      </div>
+                      
+                      <div v-if="aiDebugResult.parsed.matchReasons.length > 0" class="result-list">
+                        <span class="list-label">Match Reasons:</span>
+                        <ul>
+                          <li v-for="reason in aiDebugResult.parsed.matchReasons" :key="reason">{{ reason }}</li>
+                        </ul>
+                      </div>
+                      
+                      <div v-if="aiDebugResult.parsed.concerns.length > 0" class="result-list concerns">
+                        <span class="list-label">Concerns:</span>
+                        <ul>
+                          <li v-for="concern in aiDebugResult.parsed.concerns" :key="concern">{{ concern }}</li>
+                        </ul>
+                      </div>
+                      
+                      <div v-if="aiDebugResult.parsed.summary" class="result-summary-text">
+                        <span class="list-label">Summary:</span>
+                        <p>{{ aiDebugResult.parsed.summary }}</p>
+                      </div>
+                    </div>
+
+                    <!-- Stage Details -->
+                    <div v-for="stage in aiDebugResult.stages" :key="stage.stage" class="debug-section">
+                      <h4>
+                        <i :class="stage.stage === 'nano' ? 'pi pi-bolt' : 'pi pi-star'"></i>
+                        {{ stage.stage === 'nano' ? 'Nano' : 'Full' }} Stage - {{ stage.model }}
+                        <Tag :value="`${stage.timeMs}ms`" severity="secondary" class="stage-time" />
+                        <Tag v-if="stage.error" value="Error" severity="danger" class="stage-time" />
+                      </h4>
+                      
+                      <div v-if="stage.error" class="stage-error">
+                        <i class="pi pi-exclamation-triangle"></i>
+                        {{ stage.error }}
+                      </div>
+                      
+                      <div class="stage-details">
+                        <div class="stage-section">
+                          <h5>Request - System Prompt</h5>
+                          <pre class="debug-pre prompt-pre small">{{ stage.request.systemPrompt }}</pre>
+                        </div>
+                        
+                        <div class="stage-section">
+                          <h5>Request - User Prompt</h5>
+                          <pre class="debug-pre prompt-pre small">{{ stage.request.userPrompt }}</pre>
+                        </div>
+                        
+                        <div v-if="stage.rawResponse" class="stage-section">
+                          <h5>Raw API Response</h5>
+                          <div class="response-meta">
+                            <Tag :value="`ID: ${stage.rawResponse.id}`" severity="secondary" />
+                            <Tag :value="`Model: ${stage.rawResponse.model}`" severity="secondary" />
+                            <Tag v-if="stage.rawResponse.finishReason" :value="`Finish: ${stage.rawResponse.finishReason}`" severity="secondary" />
+                          </div>
+                          <div v-if="stage.rawResponse.usage" class="usage-info">
+                            <span>Tokens: {{ stage.rawResponse.usage.prompt_tokens }} prompt + {{ stage.rawResponse.usage.completion_tokens }} completion = {{ stage.rawResponse.usage.total_tokens }} total</span>
+                          </div>
+                          <pre class="debug-pre">{{ stage.rawResponse.content }}</pre>
+                        </div>
+                        
+                        <div v-if="stage.parsed" class="stage-section">
+                          <h5>Parsed Result</h5>
+                          <pre class="debug-pre">{{ JSON.stringify(stage.parsed, null, 2) }}</pre>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div v-if="aiDebugResult.error" class="debug-section">
+                      <h4>
+                        <i class="pi pi-exclamation-triangle"></i>
+                        Overall Error
+                      </h4>
+                      <div class="debug-error inline">{{ aiDebugResult.error }}</div>
+                    </div>
+                  </div>
+                </div>
+              </TabPanel>
+            </TabView>
+          </Panel>
         </template>
       </div>
     </main>
@@ -657,8 +1150,226 @@ function formatDate(dateString: string): string {
 .description-card,
 .action-card,
 .notes-card,
-.dates-card {
+.dates-card,
+.ai-analysis-card {
   border: 1px solid #e2e8f0;
+}
+
+/* AI Analysis Card */
+.ai-analysis-card {
+  border: 2px solid var(--p-primary-color, #3b82f6);
+  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+}
+
+.ai-card-title {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.ai-card-title .reclassify-btn {
+  margin-left: auto;
+}
+
+.ai-score-section {
+  margin-bottom: 1.5rem;
+}
+
+.score-display {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.score-badge {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: white;
+}
+
+.score-badge.score-high {
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+}
+
+.score-badge.score-medium {
+  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+}
+
+.score-badge.score-low {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+}
+
+.score-details {
+  display: flex;
+  flex-direction: column;
+}
+
+.score-label-text {
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.score-out-of {
+  font-size: 0.875rem;
+  color: #64748b;
+}
+
+.score-bar-container {
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.score-bar {
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.5s ease-out;
+}
+
+.score-bar.score-high {
+  background: linear-gradient(90deg, #10b981 0%, #34d399 100%);
+}
+
+.score-bar.score-medium {
+  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%);
+}
+
+.score-bar.score-low {
+  background: linear-gradient(90deg, #ef4444 0%, #f87171 100%);
+}
+
+.section-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #475569;
+  margin: 0 0 0.75rem 0;
+  text-transform: uppercase;
+  letter-spacing: 0.025em;
+}
+
+.section-heading i {
+  font-size: 1rem;
+}
+
+.match-heading i {
+  color: #10b981;
+}
+
+.concerns-heading i {
+  color: #f59e0b;
+}
+
+.ai-summary-section {
+  margin-bottom: 1.5rem;
+  padding: 1rem;
+  background: white;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+}
+
+.ai-summary-text {
+  margin: 0;
+  color: #475569;
+  line-height: 1.6;
+}
+
+.match-reasons-section,
+.concerns-section {
+  margin-bottom: 1rem;
+}
+
+.reasons-list,
+.concerns-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.reasons-list li,
+.concerns-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  color: #1e293b;
+}
+
+.reasons-list li {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+}
+
+.reasons-list li i {
+  color: #10b981;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.concerns-list li {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+}
+
+.concerns-list li i {
+  color: #f59e0b;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.no-analysis {
+  text-align: center;
+  padding: 1.5rem;
+  color: #64748b;
+}
+
+.no-analysis p {
+  margin: 0;
+}
+
+.no-score-card {
+  border: 2px dashed #cbd5e1;
+  background: #f8fafc;
+}
+
+.no-score-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 1rem;
+  padding: 2rem;
+}
+
+.no-score-content i {
+  font-size: 3rem;
+  color: #cbd5e1;
+}
+
+.no-score-content h3 {
+  margin: 0;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.no-score-content p {
+  margin: 0;
+  color: #94a3b8;
 }
 
 .card-title {
@@ -744,18 +1455,6 @@ function formatDate(dateString: string): string {
   color: #1e293b;
 }
 
-.meta-value.match-score {
-  color: #10b981;
-}
-
-.reclassify-item .meta-content {
-  gap: 0.5rem;
-}
-
-.reclassify-item :deep(.p-button) {
-  font-size: 0.8125rem;
-}
-
 .capitalize {
   text-transform: capitalize;
 }
@@ -830,6 +1529,333 @@ function formatDate(dateString: string): string {
 .date-value {
   color: #1e293b;
   font-size: 0.875rem;
+}
+
+/* Debug Panel */
+.debug-panel {
+  margin-top: 1.5rem;
+  border: 1px dashed #94a3b8;
+  background: #f8fafc;
+}
+
+.debug-panel :deep(.p-panel-header) {
+  background: #f1f5f9;
+  border-bottom: 1px dashed #cbd5e1;
+}
+
+.debug-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  color: #475569;
+  font-family: 'SF Mono', 'Fira Code', 'Monaco', monospace;
+  font-size: 0.875rem;
+}
+
+.debug-header i {
+  color: #64748b;
+}
+
+.debug-tag {
+  font-size: 0.625rem;
+}
+
+.debug-content {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.debug-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.debug-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: #e0f2fe;
+  border-radius: 6px;
+  color: #0369a1;
+  font-size: 0.75rem;
+}
+
+.debug-info i {
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+}
+
+.debug-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: #fef2f2;
+  border-radius: 6px;
+  color: #dc2626;
+  font-size: 0.8125rem;
+}
+
+.debug-error i {
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+}
+
+.debug-output {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.debug-section {
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.debug-section h4 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #475569;
+  font-family: 'SF Mono', 'Fira Code', 'Monaco', monospace;
+}
+
+.debug-section h4 i {
+  font-size: 0.875rem;
+  color: #64748b;
+}
+
+.scraper-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1rem;
+}
+
+.info-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.info-label {
+  font-size: 0.75rem;
+  color: #64748b;
+  font-family: 'SF Mono', 'Fira Code', 'Monaco', monospace;
+}
+
+.info-value {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: #1e293b;
+}
+
+.debug-pre {
+  margin: 0;
+  padding: 1rem;
+  overflow-x: auto;
+  background: #1e293b;
+  color: #e2e8f0;
+  font-family: 'SF Mono', 'Fira Code', 'Monaco', monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  max-height: 400px;
+  overflow-y: auto;
+}
+
+.debug-pre.prompt-pre {
+  background: #0f172a;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.debug-pre.small {
+  max-height: 200px;
+  font-size: 0.6875rem;
+}
+
+/* Debug Tabs */
+.debug-tabs :deep(.p-tabview-nav) {
+  background: #f1f5f9;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.debug-tabs :deep(.p-tabview-nav-link) {
+  font-family: 'SF Mono', 'Fira Code', 'Monaco', monospace;
+  font-size: 0.8125rem;
+}
+
+.debug-tabs :deep(.p-tabview-panels) {
+  background: transparent;
+  padding: 0;
+}
+
+.debug-tabs :deep(.p-tabview-panel) {
+  padding: 1rem 0 0 0;
+}
+
+/* AI Classification specific styles */
+.result-highlight {
+  border: 2px solid var(--p-primary-color, #3b82f6);
+}
+
+.result-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding: 1rem;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.result-score {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.score-label {
+  font-size: 0.875rem;
+  color: #64748b;
+}
+
+.score-value {
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+
+.score-high {
+  color: #10b981;
+}
+
+.score-medium {
+  color: #f59e0b;
+}
+
+.score-low {
+  color: #ef4444;
+}
+
+.result-meta {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.result-list {
+  padding: 1rem;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.result-list.concerns {
+  background: #fef2f2;
+}
+
+.list-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  display: block;
+  margin-bottom: 0.5rem;
+}
+
+.result-list ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.result-list li {
+  font-size: 0.8125rem;
+  color: #475569;
+  margin-bottom: 0.25rem;
+}
+
+.result-summary-text {
+  padding: 1rem;
+}
+
+.result-summary-text p {
+  margin: 0;
+  font-size: 0.875rem;
+  color: #475569;
+  line-height: 1.6;
+}
+
+.stage-time {
+  margin-left: 0.5rem;
+  font-size: 0.625rem;
+}
+
+.stage-error {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: #fef2f2;
+  color: #dc2626;
+  font-size: 0.8125rem;
+  border-bottom: 1px solid #fecaca;
+}
+
+.stage-details {
+  display: flex;
+  flex-direction: column;
+}
+
+.stage-section {
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.stage-section:last-child {
+  border-bottom: none;
+}
+
+.stage-section h5 {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  background: #f8fafc;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #64748b;
+  font-family: 'SF Mono', 'Fira Code', 'Monaco', monospace;
+}
+
+.response-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: #f1f5f9;
+}
+
+.usage-info {
+  padding: 0.5rem 1rem;
+  background: #f1f5f9;
+  font-size: 0.75rem;
+  color: #64748b;
+  font-family: 'SF Mono', 'Fira Code', 'Monaco', monospace;
+}
+
+.debug-error.inline {
+  display: block;
+  margin: 0;
+  padding: 1rem;
 }
 
 /* Responsive */

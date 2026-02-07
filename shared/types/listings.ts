@@ -86,6 +86,8 @@ export interface Listing {
   experienceLevel: ExperienceLevel | null;
   relevanceScore: number | null;
   aiSummary: string | null;
+  matchReasons: string[] | null;
+  concerns: string[] | null;
   notes: string | null;
   postedAt: string | null; // ISO date string
   expiresAt: string | null; // ISO date string

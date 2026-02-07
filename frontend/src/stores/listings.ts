@@ -1,4 +1,5 @@
 import * as listingsApi from '@/api/listings';
+import type { ReclassifyResponse } from '@/api/listings';
 import type {
   DashboardStats,
   Listing,
@@ -7,7 +8,6 @@ import type {
   PaginationMeta,
   UpdateListingRequest,
 } from '@/types';
-import type { ReclassifyResponse } from '@/api/listings';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 

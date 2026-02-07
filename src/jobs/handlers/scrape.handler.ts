@@ -7,8 +7,8 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from '../../db';
 import { listings, savedSearches } from '../../db/schema';
-import { createOrchestrator } from '../../scrapers/orchestrator';
 import type { ScraperFactoryConfig } from '../../scrapers/factory';
+import { createOrchestrator } from '../../scrapers/orchestrator';
 import type { JobListing } from '../../scrapers/types';
 import type { ScraperType } from '../../scrapers/types';
 import { enqueueClassifyJob } from '../queue';
@@ -196,7 +196,7 @@ export async function handleScrapeJob(job: Job<ScrapeJobData>): Promise<ScrapeJo
 
   // Get factory config with environment credentials
   const factoryConfig = getScraperFactoryConfig();
-  
+
   // Log credential availability (without exposing actual values)
   console.log('[ScrapeHandler] Scraper credentials:', {
     adzunaAppId: factoryConfig.adzunaApiSecret ? 'SET' : 'NOT SET',
@@ -205,10 +205,7 @@ export async function handleScrapeJob(job: Job<ScrapeJobData>): Promise<ScrapeJo
   });
 
   // Create orchestrator with credentials from environment
-  const orchestrator = createOrchestrator(
-    factoryConfig,
-    { sources: sources as ScraperType[] }
-  );
+  const orchestrator = createOrchestrator(factoryConfig, { sources: sources as ScraperType[] });
 
   // Log scraper availability
   const availability = orchestrator.getAvailability();
@@ -218,10 +215,12 @@ export async function handleScrapeJob(job: Job<ScrapeJobData>): Promise<ScrapeJo
   const result = await orchestrator.searchSources(searchParams, sources as ScraperType[]);
 
   console.log(`[ScrapeHandler] Scrape completed: ${result.jobs.length} jobs found`);
-  
+
   // Log per-source results
   for (const [source, sourceResult] of Object.entries(result.bySource)) {
-    console.log(`[ScrapeHandler] ${source}: ${sourceResult.jobs.length} jobs, ${sourceResult.errors.length} errors`);
+    console.log(
+      `[ScrapeHandler] ${source}: ${sourceResult.jobs.length} jobs, ${sourceResult.errors.length} errors`
+    );
     if (sourceResult.errors.length > 0) {
       console.log(`[ScrapeHandler] ${source} errors:`, sourceResult.errors);
     }

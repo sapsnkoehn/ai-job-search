@@ -1,6 +1,6 @@
 /**
  * Test script to verify all scrapers are working correctly
- * 
+ *
  * Run with: bun run scripts/test-scrapers.ts
  */
 
@@ -25,17 +25,20 @@ async function testScrapers() {
   console.log('Configuration:');
   console.log('  - ADZUNA_APP_KEY:', config.adzunaApiKey ? 'SET' : 'NOT SET');
   console.log('  - ADZUNA_APP_ID:', config.adzunaApiSecret ? 'SET' : 'NOT SET');
-  console.log('  - ARBEITSAGENTUR_API_KEY:', config.arbeitsagenturApiKey ? 'SET (optional)' : 'NOT SET (optional)');
+  console.log(
+    '  - ARBEITSAGENTUR_API_KEY:',
+    config.arbeitsagenturApiKey ? 'SET (optional)' : 'NOT SET (optional)'
+  );
   console.log('');
 
   const factory = new ScraperFactory(config);
 
   // Test each implemented scraper type
   const types: ScraperType[] = ['adzuna', 'arbeitsagentur', 'careerjet', 'stepstone'];
-  
+
   console.log('Scraper Status:');
   console.log('-'.repeat(60));
-  
+
   for (const type of types) {
     const scraper = factory.get(type);
     if (scraper) {
@@ -48,7 +51,7 @@ async function testScrapers() {
 
   console.log('');
   console.log('-'.repeat(60));
-  
+
   // Test invalid types (should return null, not throw)
   console.log('Testing invalid type handling:');
   const invalidTypes = ['linkedin', 'indeed', 'glassdoor'];

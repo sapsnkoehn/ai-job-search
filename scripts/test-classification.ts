@@ -89,7 +89,9 @@ async function testClassification() {
   console.log(`Skills: ${testProfile.skills?.join(', ')}`);
   console.log(`Location: ${testProfile.preferredLocation}`);
   console.log(`Remote Preference: ${testProfile.remotePreference}`);
-  console.log(`Salary Range: ${testProfile.salaryCurrency} ${testProfile.salaryExpectationMin}-${testProfile.salaryExpectationMax}`);
+  console.log(
+    `Salary Range: ${testProfile.salaryCurrency} ${testProfile.salaryExpectationMin}-${testProfile.salaryExpectationMax}`
+  );
 
   // Test 1: Good Match Listing
   console.log('\n' + '='.repeat(60));
@@ -101,11 +103,9 @@ async function testClassification() {
 
   try {
     const startTime = Date.now();
-    const result1 = await classificationService.classifyTwoStage(
-      testListing,
-      testProfile,
-      { nanoThreshold: 0.5 }
-    );
+    const result1 = await classificationService.classifyTwoStage(testListing, testProfile, {
+      nanoThreshold: 0.5,
+    });
     const elapsed = Date.now() - startTime;
 
     console.log('\n--- Classification Result ---');
@@ -132,11 +132,9 @@ async function testClassification() {
 
   try {
     const startTime = Date.now();
-    const result2 = await classificationService.classifyTwoStage(
-      testListingBadMatch,
-      testProfile,
-      { nanoThreshold: 0.5 }
-    );
+    const result2 = await classificationService.classifyTwoStage(testListingBadMatch, testProfile, {
+      nanoThreshold: 0.5,
+    });
     const elapsed = Date.now() - startTime;
 
     console.log('\n--- Classification Result ---');

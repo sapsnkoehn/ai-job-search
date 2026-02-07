@@ -10,8 +10,8 @@ import { jobListingTags, listings, tags, userPreferences } from '../../db/schema
 import {
   type ClassificationResult,
   type ListingInput,
-  type UserPreferencesInput,
   type TwoStageOptions,
+  type UserPreferencesInput,
   classificationService,
 } from '../../services/classification.service';
 import type { ClassifyJobData, ClassifyJobResult, Job } from '../types';
@@ -269,10 +269,13 @@ export async function handleClassifyJob(job: Job<ClassifyJobData>): Promise<Clas
   const startTime = Date.now();
   const { userId, listingIds, preferences: jobPreferences } = job.data;
 
-  console.log(`[ClassifyHandler] Starting two-stage classification for ${listingIds.length} listings`, {
-    userId,
-    hasJobPreferences: !!jobPreferences,
-  });
+  console.log(
+    `[ClassifyHandler] Starting two-stage classification for ${listingIds.length} listings`,
+    {
+      userId,
+      hasJobPreferences: !!jobPreferences,
+    }
+  );
 
   // Fetch user preferences from database (full profile)
   const dbPrefsResult = await db
@@ -373,7 +376,7 @@ export async function handleClassifyJob(job: Job<ClassifyJobData>): Promise<Clas
     for (const tag of result.suggestedTags) {
       allSuggestedTags.add(tag);
     }
-    
+
     // Count stages
     if (result.stage === 'nano') {
       nanoFiltered++;
@@ -390,15 +393,18 @@ export async function handleClassifyJob(job: Job<ClassifyJobData>): Promise<Clas
     try {
       // Update the listing with classification results
       // Include stage and model info in aiSummary for transparency
-      const enhancedSummary = result.stage === 'nano'
-        ? `[Filtered: ${result.nanoConfidence?.toFixed(2) ?? 'N/A'}] ${result.summary}`
-        : result.summary;
+      const enhancedSummary =
+        result.stage === 'nano'
+          ? `[Filtered: ${result.nanoConfidence?.toFixed(2) ?? 'N/A'}] ${result.summary}`
+          : result.summary;
 
       await db
         .update(listings)
         .set({
           relevanceScore: result.relevanceScore,
           aiSummary: enhancedSummary,
+          matchReasons: result.matchReasons,
+          concerns: result.concerns,
           updatedAt: new Date(),
         })
         .where(eq(listings.id, result.listingId));
@@ -540,15 +546,18 @@ export async function classifyListingsDirectly(
 
   for (const result of results) {
     try {
-      const enhancedSummary = result.stage === 'nano'
-        ? `[Filtered: ${result.nanoConfidence?.toFixed(2) ?? 'N/A'}] ${result.summary}`
-        : result.summary;
+      const enhancedSummary =
+        result.stage === 'nano'
+          ? `[Filtered: ${result.nanoConfidence?.toFixed(2) ?? 'N/A'}] ${result.summary}`
+          : result.summary;
 
       await db
         .update(listings)
         .set({
           relevanceScore: result.relevanceScore,
           aiSummary: enhancedSummary,
+          matchReasons: result.matchReasons,
+          concerns: result.concerns,
           updatedAt: new Date(),
         })
         .where(eq(listings.id, result.listingId));

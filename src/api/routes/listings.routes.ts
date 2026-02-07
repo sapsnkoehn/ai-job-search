@@ -11,6 +11,9 @@ import { type JobSource, type ListingStatus, listings } from '../../db/schema/li
 import { userPreferences } from '../../db/schema/user-preferences';
 import { type AuthVariables, authMiddleware } from '../../middleware/auth';
 import { bulkOperationRateLimiter } from '../../middleware/rate-limit';
+import type { ScraperFactoryConfig } from '../../scrapers/factory';
+import { ScraperFactory } from '../../scrapers/factory';
+import type { ScraperType } from '../../scrapers/types';
 import { classificationService } from '../../services/classification.service';
 import {
   bulkDeleteSchema,
@@ -172,6 +175,374 @@ listingsRoutes.delete(
 );
 
 // ============================================================================
+// GET /api/listings/:id/debug-classification - Preview classification prompts
+// Must be defined before /:id to avoid route conflicts
+// ============================================================================
+
+listingsRoutes.get('/:id/debug-classification', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id');
+
+  // Get the listing
+  const listing = await db.query.listings.findFirst({
+    where: and(eq(listings.id, id), eq(listings.userId, userId)),
+  });
+
+  if (!listing) {
+    return c.json(
+      {
+        error: 'Not Found',
+        message: 'Listing not found',
+        statusCode: 404,
+      },
+      404
+    );
+  }
+
+  // Get user preferences for classification
+  const prefs = await db.query.userPreferences.findFirst({
+    where: eq(userPreferences.userId, userId),
+  });
+
+  // Build preferences input for classification
+  const preferencesInput = {
+    desiredRole: prefs?.desiredRole ?? undefined,
+    desiredTitles: prefs?.desiredTitles ?? undefined,
+    skills: prefs?.skills ?? undefined,
+    yearsExperience: prefs?.yearsExperience ?? undefined,
+    preferredLocation: prefs?.preferredLocation ?? undefined,
+    remotePreference: prefs?.remotePreference ?? undefined,
+    salaryExpectationMin: prefs?.salaryExpectationMin ?? undefined,
+    salaryExpectationMax: prefs?.salaryExpectationMax ?? undefined,
+    salaryCurrency: prefs?.salaryCurrency ?? undefined,
+    preferredCompanySizes: prefs?.preferredCompanySizes ?? undefined,
+    maxCommuteKm: prefs?.maxCommuteKm ?? undefined,
+    willingToRelocate: prefs?.willingToRelocate ?? undefined,
+    educationLevel: prefs?.educationLevel ?? undefined,
+    preferredIndustries: prefs?.preferredIndustries ?? undefined,
+    excludedCompanies: prefs?.excludedCompanies ?? undefined,
+    employmentTypes: prefs?.employmentTypes ?? undefined,
+    careerGoals: prefs?.careerGoals ?? undefined,
+    dealBreakers: prefs?.dealBreakers ?? undefined,
+    niceToHaves: prefs?.niceToHaves ?? undefined,
+    nanoModel: prefs?.nanoModel ?? undefined,
+    fullModel: prefs?.fullModel ?? undefined,
+    nanoThreshold: prefs?.nanoThreshold ?? undefined,
+  };
+
+  // Build listing input for classification
+  const listingInput = {
+    id: listing.id,
+    title: listing.title,
+    company: listing.company,
+    location: listing.location,
+    salary: listing.salary,
+    salaryMin: listing.salaryMin,
+    salaryMax: listing.salaryMax,
+    salaryCurrency: listing.salaryCurrency,
+    description: listing.description,
+    isRemote: listing.isRemote,
+    employmentType: listing.employmentType,
+    experienceLevel: listing.experienceLevel,
+  };
+
+  // Get classification prompts preview (does not call OpenAI)
+  const prompts = classificationService.getClassificationPrompts(listingInput, preferencesInput);
+
+  return c.json({
+    listing: {
+      id: listing.id,
+      title: listing.title,
+      company: listing.company,
+    },
+    prompts,
+    hasPreferences: !!prefs,
+    apiKeyConfigured: classificationService.isAvailable(),
+  });
+});
+
+// ============================================================================
+// POST /api/listings/:id/debug-reclassify - Reclassify with full debug output
+// Must be defined before /:id to avoid route conflicts
+// ============================================================================
+
+listingsRoutes.post('/:id/debug-reclassify', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id');
+
+  // Get the listing
+  const listing = await db.query.listings.findFirst({
+    where: and(eq(listings.id, id), eq(listings.userId, userId)),
+  });
+
+  if (!listing) {
+    return c.json(
+      {
+        error: 'Not Found',
+        message: 'Listing not found',
+        statusCode: 404,
+      },
+      404
+    );
+  }
+
+  // Get user preferences for classification
+  const prefs = await db.query.userPreferences.findFirst({
+    where: eq(userPreferences.userId, userId),
+  });
+
+  // Build preferences input for classification
+  const preferencesInput = {
+    desiredRole: prefs?.desiredRole ?? undefined,
+    desiredTitles: prefs?.desiredTitles ?? undefined,
+    skills: prefs?.skills ?? undefined,
+    yearsExperience: prefs?.yearsExperience ?? undefined,
+    preferredLocation: prefs?.preferredLocation ?? undefined,
+    remotePreference: prefs?.remotePreference ?? undefined,
+    salaryExpectationMin: prefs?.salaryExpectationMin ?? undefined,
+    salaryExpectationMax: prefs?.salaryExpectationMax ?? undefined,
+    salaryCurrency: prefs?.salaryCurrency ?? undefined,
+    preferredCompanySizes: prefs?.preferredCompanySizes ?? undefined,
+    maxCommuteKm: prefs?.maxCommuteKm ?? undefined,
+    willingToRelocate: prefs?.willingToRelocate ?? undefined,
+    educationLevel: prefs?.educationLevel ?? undefined,
+    preferredIndustries: prefs?.preferredIndustries ?? undefined,
+    excludedCompanies: prefs?.excludedCompanies ?? undefined,
+    employmentTypes: prefs?.employmentTypes ?? undefined,
+    careerGoals: prefs?.careerGoals ?? undefined,
+    dealBreakers: prefs?.dealBreakers ?? undefined,
+    niceToHaves: prefs?.niceToHaves ?? undefined,
+    nanoModel: prefs?.nanoModel ?? undefined,
+    fullModel: prefs?.fullModel ?? undefined,
+    nanoThreshold: prefs?.nanoThreshold ?? undefined,
+  };
+
+  // Build listing input for classification
+  const listingInput = {
+    id: listing.id,
+    title: listing.title,
+    company: listing.company,
+    location: listing.location,
+    salary: listing.salary,
+    salaryMin: listing.salaryMin,
+    salaryMax: listing.salaryMax,
+    salaryCurrency: listing.salaryCurrency,
+    description: listing.description,
+    isRemote: listing.isRemote,
+    employmentType: listing.employmentType,
+    experienceLevel: listing.experienceLevel,
+  };
+
+  try {
+    // Run classification with debug output (skipping nano stage for full analysis)
+    const debugResult = await classificationService.classifyWithDebug(
+      listingInput,
+      preferencesInput,
+      { skipNanoStage: true }
+    );
+
+    // Update the listing with new classification results
+    const [updatedListing] = await db
+      .update(listings)
+      .set({
+        relevanceScore: debugResult.parsed.relevanceScore,
+        aiSummary: debugResult.parsed.summary,
+        updatedAt: new Date(),
+      })
+      .where(eq(listings.id, id))
+      .returning();
+
+    return c.json({
+      listing: updatedListing,
+      debug: debugResult,
+    });
+  } catch (error) {
+    console.error(`[DebugReclassifyEndpoint] Classification failed for listing ${id}:`, error);
+    return c.json(
+      {
+        error: 'Classification Failed',
+        message: error instanceof Error ? error.message : 'Failed to reclassify listing',
+        statusCode: 500,
+      },
+      500
+    );
+  }
+});
+
+// ============================================================================
+// POST /api/listings/:id/debug-scrape - Re-scrape a listing for debugging
+// Returns raw scraped data without saving it
+// Must be defined before /:id to avoid route conflicts
+// ============================================================================
+
+/**
+ * Get scraper factory configuration from environment variables
+ */
+function getScraperFactoryConfig(): ScraperFactoryConfig {
+  return {
+    adzunaApiKey: process.env.ADZUNA_APP_KEY,
+    adzunaApiSecret: process.env.ADZUNA_APP_ID,
+    adzunaCountry: 'de',
+    careerjetCountry: 'de',
+    arbeitsagenturApiKey: process.env.ARBEITSAGENTUR_API_KEY,
+  };
+}
+
+listingsRoutes.post('/:id/debug-scrape', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id');
+
+  // Get the listing
+  const listing = await db.query.listings.findFirst({
+    where: and(eq(listings.id, id), eq(listings.userId, userId)),
+  });
+
+  if (!listing) {
+    return c.json(
+      {
+        error: 'Not Found',
+        message: 'Listing not found',
+        statusCode: 404,
+      },
+      404
+    );
+  }
+
+  // Check if the source is a valid scraper type
+  const source = listing.source as ScraperType;
+  const validSources: ScraperType[] = ['adzuna', 'arbeitsagentur', 'careerjet', 'stepstone'];
+
+  if (!validSources.includes(source)) {
+    return c.json(
+      {
+        error: 'Invalid Source',
+        message: `Cannot re-scrape from source: ${source}`,
+        statusCode: 400,
+      },
+      400
+    );
+  }
+
+  // Get scraper for this source
+  const factoryConfig = getScraperFactoryConfig();
+  const factory = new ScraperFactory(factoryConfig);
+  const scraper = factory.get(source);
+
+  if (!scraper || !scraper.isAvailable) {
+    return c.json(
+      {
+        error: 'Scraper Unavailable',
+        message: `Scraper for ${source} is not available or not configured`,
+        statusCode: 503,
+      },
+      503
+    );
+  }
+
+  try {
+    // Check if the scraper supports getJobDetails
+    let scrapedData = null;
+    let rawResponse = null;
+
+    if (scraper.getJobDetails && listing.externalId) {
+      // Try to fetch the specific job details
+      scrapedData = await scraper.getJobDetails(listing.externalId);
+    }
+
+    // If getJobDetails didn't work or isn't available, search for the job
+    if (!scrapedData && listing.title) {
+      // Search for the job by title and company
+      const searchResult = await scraper.search({
+        keywords: `${listing.title} ${listing.company || ''}`.trim(),
+        location: listing.location || undefined,
+        resultsPerPage: 10,
+        maxPages: 1,
+      });
+
+      rawResponse = {
+        searchParams: {
+          keywords: `${listing.title} ${listing.company || ''}`.trim(),
+          location: listing.location || undefined,
+        },
+        totalFound: searchResult.totalFound,
+        pagesScraped: searchResult.pagesScraped,
+        errors: searchResult.errors,
+        duration: searchResult.duration,
+        note: undefined as string | undefined,
+      };
+
+      // Try to find the matching job in results
+      const matchingJob = searchResult.jobs.find(
+        (job) =>
+          job.externalId === listing.externalId ||
+          (job.title.toLowerCase() === listing.title.toLowerCase() &&
+            job.company?.toLowerCase() === listing.company?.toLowerCase())
+      );
+
+      if (matchingJob) {
+        scrapedData = matchingJob;
+      } else if (searchResult.jobs.length > 0) {
+        // Return the first result as a close match
+        scrapedData = searchResult.jobs[0];
+        rawResponse.note = 'Exact match not found, showing closest result';
+      }
+    }
+
+    // Build stored listing data for comparison
+    const storedListing = {
+      id: listing.id,
+      externalId: listing.externalId,
+      title: listing.title,
+      company: listing.company,
+      location: listing.location,
+      description: listing.description,
+      salary: listing.salary,
+      salaryMin: listing.salaryMin,
+      salaryMax: listing.salaryMax,
+      salaryCurrency: listing.salaryCurrency,
+      url: listing.url,
+      source: listing.source,
+      isRemote: listing.isRemote,
+      postedAt: listing.postedAt,
+      scrapedAt: listing.scrapedAt,
+      createdAt: listing.createdAt,
+    };
+
+    return c.json({
+      success: true,
+      listing: {
+        id: listing.id,
+        source: listing.source,
+        externalId: listing.externalId,
+        url: listing.url,
+      },
+      debug: {
+        parsed: scrapedData,
+        raw: rawResponse,
+        stored: storedListing,
+        scraperAvailable: scraper.isAvailable,
+        scraperName: scraper.name,
+      },
+    });
+  } catch (error) {
+    console.error(`[DebugScrapeEndpoint] Error re-scraping listing ${id}:`, error);
+    return c.json(
+      {
+        error: 'Scrape Failed',
+        message: error instanceof Error ? error.message : 'Failed to re-scrape listing',
+        statusCode: 500,
+        debug: {
+          listingId: listing.id,
+          source: listing.source,
+          externalId: listing.externalId,
+        },
+      },
+      500
+    );
+  }
+});
+
+// ============================================================================
 // POST /api/listings/:id/reclassify - Reclassify a single listing
 // Must be defined before /:id to avoid route conflicts
 // ============================================================================
@@ -245,11 +616,9 @@ listingsRoutes.post('/:id/reclassify', async (c) => {
 
   try {
     // Run classification directly (skip nano stage for reclassification to always get full analysis)
-    const result = await classificationService.classifyTwoStage(
-      listingInput,
-      preferencesInput,
-      { skipNanoStage: true }
-    );
+    const result = await classificationService.classifyTwoStage(listingInput, preferencesInput, {
+      skipNanoStage: true,
+    });
 
     // Update the listing with new classification results
     const [updatedListing] = await db
@@ -257,6 +626,8 @@ listingsRoutes.post('/:id/reclassify', async (c) => {
       .set({
         relevanceScore: result.relevanceScore,
         aiSummary: result.summary,
+        matchReasons: result.matchReasons,
+        concerns: result.concerns,
         updatedAt: new Date(),
       })
       .where(eq(listings.id, id))

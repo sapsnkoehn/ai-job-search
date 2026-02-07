@@ -147,6 +147,70 @@ export interface BatchClassificationOptions {
 }
 
 /**
+ * Classification prompts preview (for debugging)
+ */
+export interface ClassificationPromptsPreview {
+  nano: {
+    system: string;
+    user: string;
+  };
+  full: {
+    system: string;
+    user: string;
+  };
+  models: {
+    nano: string;
+    full: string;
+  };
+  settings: {
+    nanoThreshold: number;
+    nanoMaxTokens: number;
+    fullMaxTokens: number;
+    temperature: number;
+  };
+}
+
+/**
+ * Debug info for a single classification stage
+ */
+export interface ClassificationStageDebug {
+  stage: 'nano' | 'full';
+  model: string;
+  request: {
+    systemPrompt: string;
+    userPrompt: string;
+    maxTokens: number;
+    temperature?: number;
+    responseFormat?: string;
+  };
+  rawResponse: {
+    id: string;
+    model: string;
+    content: string;
+    finishReason: string | null;
+    usage: {
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+    } | null;
+  } | null;
+  parsed: QuickClassification | FullClassification | null;
+  timeMs: number;
+  error?: string;
+}
+
+/**
+ * Full debug result from classification
+ */
+export interface ClassificationDebugResult {
+  prompts: ClassificationPromptsPreview;
+  stages: ClassificationStageDebug[];
+  parsed: ClassificationResult;
+  totalTimeMs: number;
+  error?: string;
+}
+
+/**
  * Two-stage classification options
  */
 export interface TwoStageOptions extends BatchClassificationOptions {
@@ -168,8 +232,12 @@ const DEFAULT_NANO_MODEL = 'gpt-5-nano';
 const DEFAULT_NANO_FALLBACK_MODEL = 'gpt-5-mini'; // Fallback if nano fails
 const DEFAULT_FULL_MODEL = 'gpt-5.2';
 const DEFAULT_TEMPERATURE = 0.3; // Lower temperature for more consistent results
-const DEFAULT_NANO_MAX_TOKENS = 200;
-const DEFAULT_FULL_MAX_TOKENS = 1000;
+// Token limits for classification responses
+// Nano: needs ~300-500 tokens for JSON response {"relevant":true,"confidence":0.8,"reason":"..."}
+// Previous value of 200 caused finish_reason: "length" errors
+const DEFAULT_NANO_MAX_TOKENS = 500;
+// Full: needs ~800-1500 tokens for detailed analysis with matchReasons, concerns, summary
+const DEFAULT_FULL_MAX_TOKENS = 1500;
 const DEFAULT_NANO_THRESHOLD = 0.5;
 
 const DEFAULT_BATCH_OPTIONS: Required<BatchClassificationOptions> = {
@@ -252,10 +320,7 @@ OR
    */
   private buildNanoUserPrompt(listing: ListingInput): string {
     // Keep it minimal for nano model
-    const parts: string[] = [
-      `Job: ${listing.title}`,
-      `Company: ${listing.company}`,
-    ];
+    const parts: string[] = [`Job: ${listing.title}`, `Company: ${listing.company}`];
 
     if (listing.location) parts.push(`Location: ${listing.location}`);
     if (listing.isRemote) parts.push('Remote: Yes');
@@ -298,7 +363,11 @@ OR
           `[ClassificationService] gpt-5-nano failed for ${listing.id}, trying gpt-5-mini fallback`
         );
         try {
-          return await this.tryNanoClassification(listing, preferences, DEFAULT_NANO_FALLBACK_MODEL);
+          return await this.tryNanoClassification(
+            listing,
+            preferences,
+            DEFAULT_NANO_FALLBACK_MODEL
+          );
         } catch (fallbackError) {
           console.error(
             `[ClassificationService] gpt-5-mini fallback also failed:`,
@@ -392,13 +461,13 @@ OR
   private parseQuickResponse(content: string): QuickClassification {
     try {
       let jsonStr = content.trim();
-      
+
       // Try to extract JSON from markdown code blocks
       const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
       if (jsonMatch) {
         jsonStr = jsonMatch[1].trim();
       }
-      
+
       // Try to find JSON object in the response
       const jsonObjectMatch = jsonStr.match(/\{[\s\S]*\}/);
       if (jsonObjectMatch) {
@@ -417,12 +486,14 @@ OR
         `[ClassificationService] Failed to parse nano response as JSON:`,
         content.substring(0, 200)
       );
-      
+
       // Try to extract relevance from plain text response
       const lowerContent = content.toLowerCase();
-      const isRelevant = lowerContent.includes('relevant') && !lowerContent.includes('not relevant');
-      const isNotRelevant = lowerContent.includes('not relevant') || lowerContent.includes('irrelevant');
-      
+      const isRelevant =
+        lowerContent.includes('relevant') && !lowerContent.includes('not relevant');
+      const isNotRelevant =
+        lowerContent.includes('not relevant') || lowerContent.includes('irrelevant');
+
       if (isNotRelevant) {
         return {
           relevant: false,
@@ -430,7 +501,7 @@ OR
           quickReason: 'Parsed as not relevant from text response',
         };
       }
-      
+
       // Default to relevant on parse error to avoid false negatives
       return {
         relevant: true,
@@ -450,7 +521,8 @@ OR
     let score = 0.5; // Base confidence
     const reasons: string[] = [];
 
-    const textToSearch = `${listing.title} ${listing.company} ${listing.description ?? ''}`.toLowerCase();
+    const textToSearch =
+      `${listing.title} ${listing.company} ${listing.description ?? ''}`.toLowerCase();
 
     // Check desired role
     if (preferences.desiredRole) {
@@ -1170,6 +1242,263 @@ Analyze this job listing against the candidate profile and provide your assessme
     options: BatchClassificationOptions = {}
   ): Promise<ClassificationResult[]> {
     return this.classifyBatchTwoStage(listings, preferences, options);
+  }
+
+  // ============================================================================
+  // Debug Methods
+  // ============================================================================
+
+  /**
+   * Get classification prompts without calling the API
+   * Useful for debugging and previewing what will be sent to OpenAI
+   */
+  getClassificationPrompts(
+    listing: ListingInput,
+    preferences: UserPreferencesInput
+  ): ClassificationPromptsPreview {
+    const nanoSystemPrompt = this.buildNanoSystemPrompt(preferences);
+    const nanoUserPrompt = this.buildNanoUserPrompt(listing);
+    const fullSystemPrompt = this.buildFullSystemPrompt();
+    const fullUserPrompt = this.buildFullUserPrompt(listing, preferences);
+
+    return {
+      nano: {
+        system: nanoSystemPrompt,
+        user: nanoUserPrompt,
+      },
+      full: {
+        system: fullSystemPrompt,
+        user: fullUserPrompt,
+      },
+      models: {
+        nano: preferences.nanoModel || DEFAULT_NANO_MODEL,
+        full: preferences.fullModel || DEFAULT_FULL_MODEL,
+      },
+      settings: {
+        nanoThreshold: preferences.nanoThreshold ?? DEFAULT_NANO_THRESHOLD,
+        nanoMaxTokens: DEFAULT_NANO_MAX_TOKENS,
+        fullMaxTokens: DEFAULT_FULL_MAX_TOKENS,
+        temperature: DEFAULT_TEMPERATURE,
+      },
+    };
+  }
+
+  /**
+   * Classify a listing with full debug output
+   * Returns prompts, raw API response, parsed result, and timing info
+   */
+  async classifyWithDebug(
+    listing: ListingInput,
+    preferences: UserPreferencesInput,
+    options: TwoStageOptions = {}
+  ): Promise<ClassificationDebugResult> {
+    this.initialize();
+
+    const startTime = Date.now();
+    const threshold = options.nanoThreshold ?? preferences.nanoThreshold ?? DEFAULT_NANO_THRESHOLD;
+    const nanoModel = options.nanoModel ?? preferences.nanoModel ?? DEFAULT_NANO_MODEL;
+    const fullModel = options.fullModel ?? preferences.fullModel ?? DEFAULT_FULL_MODEL;
+
+    // Get prompts
+    const prompts = this.getClassificationPrompts(listing, preferences);
+
+    // If OpenAI is not available, return fallback
+    if (!this.openai) {
+      const fallback = this.createFullFallback(listing, preferences);
+      return {
+        prompts,
+        stages: [],
+        parsed: {
+          listingId: listing.id,
+          relevanceScore: fallback.score,
+          matchReasons: fallback.matchReasons,
+          concerns: fallback.concerns,
+          suggestedTags: fallback.suggestedTags,
+          summary: fallback.summary,
+          stage: 'full',
+          modelUsed: 'fallback (no API key)',
+        },
+        totalTimeMs: Date.now() - startTime,
+        error: 'OpenAI API key not configured - using keyword fallback',
+      };
+    }
+
+    const stages: ClassificationStageDebug[] = [];
+
+    // Stage 1: Nano classification (unless skipped)
+    if (!options.skipNanoStage) {
+      const nanoStartTime = Date.now();
+      try {
+        const nanoSystemPrompt = this.buildNanoSystemPrompt(preferences);
+        const nanoUserPrompt = this.buildNanoUserPrompt(listing);
+
+        const nanoResponse = await this.openai.chat.completions.create({
+          model: nanoModel,
+          max_completion_tokens: DEFAULT_NANO_MAX_TOKENS,
+          messages: [
+            { role: 'system', content: nanoSystemPrompt },
+            { role: 'user', content: nanoUserPrompt },
+          ],
+        });
+
+        const nanoContent = nanoResponse.choices[0]?.message?.content || '';
+        const nanoParsed = this.parseQuickResponse(nanoContent);
+
+        stages.push({
+          stage: 'nano',
+          model: nanoModel,
+          request: {
+            systemPrompt: nanoSystemPrompt,
+            userPrompt: nanoUserPrompt,
+            maxTokens: DEFAULT_NANO_MAX_TOKENS,
+          },
+          rawResponse: {
+            id: nanoResponse.id,
+            model: nanoResponse.model,
+            content: nanoContent,
+            finishReason: nanoResponse.choices[0]?.finish_reason || null,
+            usage: nanoResponse.usage || null,
+          },
+          parsed: nanoParsed,
+          timeMs: Date.now() - nanoStartTime,
+        });
+
+        // Check if we should continue to full classification
+        if (!nanoParsed.relevant || nanoParsed.confidence < threshold) {
+          return {
+            prompts,
+            stages,
+            parsed: {
+              listingId: listing.id,
+              relevanceScore: Math.round(nanoParsed.confidence * 40),
+              matchReasons: [],
+              concerns: [nanoParsed.quickReason],
+              suggestedTags: [],
+              summary: `Filtered by quick check: ${nanoParsed.quickReason}`,
+              stage: 'nano',
+              nanoConfidence: nanoParsed.confidence,
+              modelUsed: nanoModel,
+            },
+            totalTimeMs: Date.now() - startTime,
+          };
+        }
+      } catch (error) {
+        stages.push({
+          stage: 'nano',
+          model: nanoModel,
+          request: {
+            systemPrompt: this.buildNanoSystemPrompt(preferences),
+            userPrompt: this.buildNanoUserPrompt(listing),
+            maxTokens: DEFAULT_NANO_MAX_TOKENS,
+          },
+          rawResponse: null,
+          parsed: null,
+          timeMs: Date.now() - nanoStartTime,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        // Continue to full classification on nano failure
+      }
+    }
+
+    // Stage 2: Full classification
+    const fullStartTime = Date.now();
+    try {
+      const fullSystemPrompt = this.buildFullSystemPrompt();
+      const fullUserPrompt = this.buildFullUserPrompt(listing, preferences);
+
+      const fullResponse = await this.openai.chat.completions.create({
+        model: fullModel,
+        temperature: DEFAULT_TEMPERATURE,
+        max_completion_tokens: DEFAULT_FULL_MAX_TOKENS,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: fullSystemPrompt },
+          { role: 'user', content: fullUserPrompt },
+        ],
+      });
+
+      const fullContent = fullResponse.choices[0]?.message?.content || '';
+      const fullParsed = this.parseFullResponse(fullContent);
+
+      stages.push({
+        stage: 'full',
+        model: fullModel,
+        request: {
+          systemPrompt: fullSystemPrompt,
+          userPrompt: fullUserPrompt,
+          maxTokens: DEFAULT_FULL_MAX_TOKENS,
+          temperature: DEFAULT_TEMPERATURE,
+          responseFormat: 'json_object',
+        },
+        rawResponse: {
+          id: fullResponse.id,
+          model: fullResponse.model,
+          content: fullContent,
+          finishReason: fullResponse.choices[0]?.finish_reason || null,
+          usage: fullResponse.usage || null,
+        },
+        parsed: fullParsed,
+        timeMs: Date.now() - fullStartTime,
+      });
+
+      // Get nano confidence if we ran nano stage
+      const nanoStage = stages.find((s) => s.stage === 'nano' && s.parsed);
+      const nanoConfidence = nanoStage?.parsed
+        ? (nanoStage.parsed as QuickClassification).confidence
+        : undefined;
+
+      return {
+        prompts,
+        stages,
+        parsed: {
+          listingId: listing.id,
+          relevanceScore: fullParsed.score,
+          matchReasons: fullParsed.matchReasons,
+          concerns: fullParsed.concerns,
+          suggestedTags: fullParsed.suggestedTags,
+          summary: fullParsed.summary,
+          stage: 'full',
+          nanoConfidence,
+          modelUsed: fullModel,
+        },
+        totalTimeMs: Date.now() - startTime,
+      };
+    } catch (error) {
+      stages.push({
+        stage: 'full',
+        model: fullModel,
+        request: {
+          systemPrompt: this.buildFullSystemPrompt(),
+          userPrompt: this.buildFullUserPrompt(listing, preferences),
+          maxTokens: DEFAULT_FULL_MAX_TOKENS,
+          temperature: DEFAULT_TEMPERATURE,
+          responseFormat: 'json_object',
+        },
+        rawResponse: null,
+        parsed: null,
+        timeMs: Date.now() - fullStartTime,
+        error: error instanceof Error ? error.message : String(error),
+      });
+
+      // Return fallback on error
+      const fallback = this.createFullFallback(listing, preferences);
+      return {
+        prompts,
+        stages,
+        parsed: {
+          listingId: listing.id,
+          relevanceScore: fallback.score,
+          matchReasons: fallback.matchReasons,
+          concerns: fallback.concerns,
+          suggestedTags: fallback.suggestedTags,
+          summary: fallback.summary,
+          stage: 'full',
+          modelUsed: 'fallback',
+        },
+        totalTimeMs: Date.now() - startTime,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   // ============================================================================

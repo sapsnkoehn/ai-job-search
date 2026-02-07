@@ -10,23 +10,23 @@ import type { JobListing, ScraperConfig, ScraperResult, SearchParams } from './t
 
 /**
  * Arbeitsagentur API response types (German field names)
+ * API returns these fields in the search results (stellenangebote array)
  */
 interface ArbeitsagenturJob {
-  hashId: string;
   titel: string;
   arbeitgeber: string;
   arbeitsort: {
     ort: string;
-    plz: string;
+    plz?: string;
     region: string;
     land: string;
   };
   aktuelleVeroeffentlichungsdatum: string;
   eintrittsdatum?: string;
   beruf: string;
-  refnr: string;
+  refnr: string; // Reference number - the primary job ID used in URLs
   externeUrl?: string;
-  stellenbeschreibung?: string;
+  stellenbeschreibung?: string; // Note: Not returned in search, only in detail API
   arbeitszeitmodelle?: string[];
   befristung?: string;
   verguetung?: string;
@@ -93,8 +93,9 @@ export class ArbeitsagenturScraper extends BaseScraper {
     console.log(`[${this.name}] Starting search with maxPages=${maxPages}`);
 
     try {
-      for (let page = 0; page < maxPages; page++) {
-        console.log(`[${this.name}] Fetching page ${page + 1} of ${maxPages}`);
+      // Arbeitsagentur API requires page to start at 1 (not 0)
+      for (let page = 1; page <= maxPages; page++) {
+        console.log(`[${this.name}] Fetching page ${page} of ${maxPages}`);
         try {
           const url = this.buildSearchUrl(params, page, resultsPerPage);
           const headers: Record<string, string> = {
@@ -126,7 +127,7 @@ export class ArbeitsagenturScraper extends BaseScraper {
 
           const data = (await response.json()) as ArbeitsagenturResponse;
 
-          if (page === 0) {
+          if (page === 1) {
             totalFound = data.maxErgebnisse;
             console.log(`[${this.name}] Total jobs found: ${totalFound}`);
           }
@@ -135,7 +136,7 @@ export class ArbeitsagenturScraper extends BaseScraper {
           if (data.stellenangebote) {
             const pageJobs = data.stellenangebote.map((job) => this.mapJob(job));
             jobs.push(...pageJobs);
-            console.log(`[${this.name}] Page ${page + 1}: found ${pageJobs.length} jobs`);
+            console.log(`[${this.name}] Page ${page}: found ${pageJobs.length} jobs`);
           }
           pagesScraped++;
 
@@ -146,7 +147,7 @@ export class ArbeitsagenturScraper extends BaseScraper {
           }
 
           // Delay before next page (except last)
-          if (page < maxPages - 1) {
+          if (page < maxPages) {
             await this.delayBetweenPages(2000); // 2 seconds for government API
           }
         } catch (error) {
@@ -221,20 +222,43 @@ export class ArbeitsagenturScraper extends BaseScraper {
     // Build location string from German fields
     const locationParts: string[] = [];
     if (job.arbeitsort?.ort) locationParts.push(job.arbeitsort.ort);
-    if (job.arbeitsort?.region) locationParts.push(job.arbeitsort.region);
+    if (job.arbeitsort?.region && job.arbeitsort.region !== job.arbeitsort?.ort) {
+      locationParts.push(job.arbeitsort.region);
+    }
     const location = locationParts.join(', ');
 
     // Parse salary from verguetung field if available
     const salary = this.parseSalary(job.verguetung);
 
-    // Build snippet from available description fields
-    const snippet = job.stellenbeschreibung || job.beruf || job.titel;
+    // Build snippet from available fields
+    // Note: stellenbeschreibung is typically not returned in search results, only in detail API
+    // So we construct a meaningful snippet from what we have
+    let snippet = job.stellenbeschreibung;
+    if (!snippet) {
+      // Create a descriptive snippet from available fields
+      const snippetParts: string[] = [];
+      if (job.beruf) snippetParts.push(`Position: ${job.beruf}`);
+      if (job.arbeitgeber) snippetParts.push(`bei ${job.arbeitgeber}`);
+      if (location) snippetParts.push(`in ${location}`);
+      if (job.befristung) {
+        const befristungMap: Record<string, string> = {
+          '1': 'Unbefristet',
+          '2': 'Befristet',
+          '3': 'Keine Angabe',
+        };
+        const befristungText = befristungMap[job.befristung] || job.befristung;
+        snippetParts.push(`(${befristungText})`);
+      }
+      if (job.eintrittsdatum) snippetParts.push(`Eintrittsdatum: ${job.eintrittsdatum}`);
+      snippet = snippetParts.join(' ') || job.titel;
+    }
 
-    // Build the direct link
-    const link = job.externeUrl || `https://www.arbeitsagentur.de/jobsuche/suche?id=${job.hashId}`;
+    // Build the direct link using refnr (reference number) - this is the correct ID field
+    // The Arbeitsagentur URL format uses the refnr parameter: ?id=<refnr>
+    const link = job.externeUrl || `https://www.arbeitsagentur.de/jobsuche/suche?id=${job.refnr}`;
 
     return this.normalizeJob({
-      externalId: job.hashId || job.refnr,
+      externalId: job.refnr,
       title: job.titel,
       company: job.arbeitgeber || 'Nicht angegeben',
       location,

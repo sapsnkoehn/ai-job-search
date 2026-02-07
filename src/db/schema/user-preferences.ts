@@ -40,7 +40,13 @@ export type CompanySize = (typeof companySizes)[number];
 /**
  * Employment type enum values for preferences
  */
-export const employmentTypePreferences = ['full-time', 'part-time', 'contract', 'freelance', 'internship'] as const;
+export const employmentTypePreferences = [
+  'full-time',
+  'part-time',
+  'contract',
+  'freelance',
+  'internship',
+] as const;
 export type EmploymentTypePreference = (typeof employmentTypePreferences)[number];
 
 /**

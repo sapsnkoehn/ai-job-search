@@ -446,19 +446,18 @@ export class StepStoneScraper extends BaseScraper {
   private parseJobCard($: cheerio.CheerioAPI, $job: cheerio.Cheerio<AnyNode>): JobListing | null {
     // Remove any style tags to prevent CSS from being captured in text
     $job.find('style, script').remove();
-    
+
     // Title and link - be specific to avoid picking up CSS/style content
     const $titleLink = $job.find('a[data-testid="job-item-title"]').first();
-    const $fallbackLink = $titleLink.length === 0 
-      ? $job.find('a[href*="/stellenangebote/"]').first() 
-      : $titleLink;
-    
+    const $fallbackLink =
+      $titleLink.length === 0 ? $job.find('a[href*="/stellenangebote/"]').first() : $titleLink;
+
     // Clone and remove nested style/script before getting text
     const $cleanLink = $fallbackLink.clone();
     $cleanLink.find('style, script').remove();
     let title = $cleanLink.text().trim();
     const link = $fallbackLink.attr('href') || '';
-    
+
     // If title looks like CSS (starts with . or contains {), try another approach
     if (!title || title.startsWith('.') || title.includes('{')) {
       const $altTitle = $job.find('h2 a, h3 a').first().clone();
@@ -492,7 +491,8 @@ export class StepStoneScraper extends BaseScraper {
     const datePosted = this.parseRelativeDate(dateText);
 
     // Description - be more specific
-    const snippet = $job.find('[data-testid*="description"], .snippet').first().text().trim() ||
+    const snippet =
+      $job.find('[data-testid*="description"], .snippet').first().text().trim() ||
       $job.find('p').not('script').first().text().trim();
 
     // Salary

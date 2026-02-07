@@ -42,7 +42,13 @@ export type CompanySize = (typeof COMPANY_SIZES)[number];
 // Employment Type Preference
 // ============================================================================
 
-export const EMPLOYMENT_TYPE_PREFERENCES = ['full-time', 'part-time', 'contract', 'freelance', 'internship'] as const;
+export const EMPLOYMENT_TYPE_PREFERENCES = [
+  'full-time',
+  'part-time',
+  'contract',
+  'freelance',
+  'internship',
+] as const;
 export type EmploymentTypePreference = (typeof EMPLOYMENT_TYPE_PREFERENCES)[number];
 
 // ============================================================================

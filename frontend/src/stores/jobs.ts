@@ -87,13 +87,13 @@ export const useJobsStore = defineStore('jobs', () => {
   async function fetchJob(id: string): Promise<JobResponse | null> {
     try {
       const response = await jobsApi.fetchJob(id);
-      
+
       // Update in the jobs array if it exists
       const index = jobs.value.findIndex((j) => j.id === id);
       if (index !== -1) {
         jobs.value[index] = response.job;
       }
-      
+
       return response.job;
     } catch (err) {
       console.error('[JobsStore] Failed to fetch job:', err);

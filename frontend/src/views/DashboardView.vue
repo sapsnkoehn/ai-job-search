@@ -198,12 +198,26 @@ async function retryLoad() {
           </div>
         </div>
 
-        <!-- Active Searches Summary -->
+        <!-- Saved Searches Summary -->
         <Card class="searches-summary-card">
           <template #title>
-            <div class="section-header">
-              <i class="pi pi-bookmark"></i>
-              <span>Saved Searches</span>
+            <div class="section-header-row">
+              <div class="section-header">
+                <i class="pi pi-bookmark"></i>
+                <span>Saved Searches</span>
+                <span v-if="searchesStore.searches.length" class="search-count-badge">
+                  {{ searchesStore.searches.length }}
+                </span>
+              </div>
+              <router-link to="/searches">
+                <Button
+                  label="Manage Searches"
+                  icon="pi pi-arrow-right"
+                  iconPos="right"
+                  text
+                  size="small"
+                />
+              </router-link>
             </div>
           </template>
           <template #content>
@@ -212,6 +226,7 @@ async function retryLoad() {
                 v-for="search in searchesStore.activeSearches.slice(0, 5)"
                 :key="search.id"
                 class="search-item"
+                @click="router.push('/searches')"
               >
                 <div class="search-info">
                   <span class="search-name">{{ search.name }}</span>
@@ -219,15 +234,21 @@ async function retryLoad() {
                 </div>
                 <span class="search-source">{{ search.sources?.join(', ') ?? 'No source' }}</span>
               </div>
+              <div v-if="searchesStore.activeSearches.length > 5" class="more-searches">
+                <router-link to="/searches">
+                  +{{ searchesStore.activeSearches.length - 5 }} more searches
+                </router-link>
+              </div>
             </div>
             <div v-else class="empty-searches">
               <p>No active searches</p>
-              <Button
-                label="Create Search"
-                icon="pi pi-plus"
-                size="small"
-                @click="router.push('/searches')"
-              />
+              <router-link to="/searches">
+                <Button
+                  label="Create Search"
+                  icon="pi pi-plus"
+                  size="small"
+                />
+              </router-link>
             </div>
           </template>
         </Card>
@@ -406,6 +427,20 @@ async function retryLoad() {
   border: 1px solid #e2e8f0;
 }
 
+.searches-summary-card .section-header-row {
+  margin-bottom: 0;
+}
+
+.search-count-badge {
+  background: var(--p-primary-color, #3b82f6);
+  color: white;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  margin-left: 0.25rem;
+}
+
 .searches-list {
   display: flex;
   flex-direction: column;
@@ -419,6 +454,12 @@ async function retryLoad() {
   padding: 0.75rem;
   background: #f8fafc;
   border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.search-item:hover {
+  background: #e2e8f0;
 }
 
 .search-info {
@@ -455,6 +496,21 @@ async function retryLoad() {
 
 .empty-searches p {
   margin: 0 0 1rem 0;
+}
+
+.more-searches {
+  text-align: center;
+  padding-top: 0.5rem;
+}
+
+.more-searches a {
+  color: var(--p-primary-color, #3b82f6);
+  font-size: 0.875rem;
+  text-decoration: none;
+}
+
+.more-searches a:hover {
+  text-decoration: underline;
 }
 
 @media (max-width: 768px) {

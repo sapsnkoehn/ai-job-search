@@ -2,8 +2,9 @@
 import AppHeader from '@/components/layout/AppHeader.vue';
 import { useJobsStore } from '@/stores/jobs';
 import { useSearchesStore } from '@/stores/searches';
-import type { CreateSearchRequest, SavedSearch, UpdateSearchRequest } from '@/types';
+import type { CreateSearchRequest, JobResponse, SavedSearch, UpdateSearchRequest } from '@/types';
 import { JOB_SOURCES, SCHEDULE_OPTIONS } from '@/types';
+import Badge from 'primevue/badge';
 import Button from 'primevue/button';
 import Card from 'primevue/card';
 import Column from 'primevue/column';
@@ -13,10 +14,11 @@ import Dropdown from 'primevue/dropdown';
 import InputSwitch from 'primevue/inputswitch';
 import InputText from 'primevue/inputtext';
 import MultiSelect from 'primevue/multiselect';
+import ProgressSpinner from 'primevue/progressspinner';
 import Tag from 'primevue/tag';
 import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 
 const toast = useToast();
 const confirm = useConfirm();
@@ -64,9 +66,99 @@ const scheduleOptions = SCHEDULE_OPTIONS.map((schedule) => ({
   value: schedule,
 }));
 
+// Job activity computed properties
+const recentJobs = computed(() => jobsStore.recentJobs);
+const activeJobCount = computed(() => jobsStore.activeJobCount);
+
 onMounted(async () => {
   await searchesStore.fetchSearches();
+  // Also fetch jobs for the activity section
+  await jobsStore.fetchJobs();
+  jobsStore.startPolling();
 });
+
+onUnmounted(() => {
+  jobsStore.stopPolling();
+});
+
+// Format time for job activity
+function formatJobTime(dateString: string): string {
+  const date = new Date(dateString);
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  const diffMins = Math.floor(diffMs / 60000);
+  const diffHours = Math.floor(diffMs / 3600000);
+
+  if (diffMins < 1) {
+    return 'Just now';
+  } else if (diffMins < 60) {
+    return `${diffMins}m ago`;
+  } else if (diffHours < 24) {
+    return `${diffHours}h ago`;
+  } else {
+    return date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+}
+
+// Get icon for job type
+function getJobTypeIcon(type: string): string {
+  switch (type) {
+    case 'scrape':
+      return 'pi pi-search';
+    case 'ai-classify':
+      return 'pi pi-sparkles';
+    case 'notification':
+      return 'pi pi-bell';
+    case 'cleanup':
+      return 'pi pi-trash';
+    default:
+      return 'pi pi-cog';
+  }
+}
+
+// Get human-readable job type
+function getJobTypeLabel(type: string): string {
+  switch (type) {
+    case 'scrape':
+      return 'Job Search';
+    case 'ai-classify':
+      return 'AI Classification';
+    case 'notification':
+      return 'Notification';
+    case 'cleanup':
+      return 'Cleanup';
+    default:
+      return type;
+  }
+}
+
+// Get source breakdown from job result
+function getSourceBreakdown(job: JobResponse): string {
+  if (job.result && job.type === 'scrape') {
+    const bySource = job.result.bySource as Record<string, { found: number; created: number }> | undefined;
+    if (bySource) {
+      return Object.entries(bySource)
+        .map(([source, data]) => `${source}: ${data.created} new`)
+        .join(', ');
+    }
+  }
+  return '';
+}
+
+// Format duration
+function formatDuration(durationMs: number | undefined): string {
+  if (!durationMs) return '';
+  const seconds = Math.round(durationMs / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return `${minutes}m ${remainingSeconds}s`;
+}
 
 function openCreateDialog() {
   newSearch.value = {
@@ -237,7 +329,7 @@ async function handleRunSearch(search: SavedSearch) {
 
     // Refresh the searches list to show updated lastRunAt
     await searchesStore.fetchSearches();
-    
+
     // Refresh job status to show the new job immediately
     await jobsStore.refresh();
   } else {
@@ -407,6 +499,122 @@ function formatDate(dateString?: string | null): string {
             </template>
           </DataTable>
         </div>
+
+        <!-- Job Activity Section -->
+        <Card class="job-activity-section">
+          <template #title>
+            <div class="activity-header">
+              <div class="activity-title">
+                <i class="pi pi-history"></i>
+                <span>Recent Job Activity</span>
+                <Badge v-if="activeJobCount > 0" :value="activeJobCount" severity="info" />
+              </div>
+              <Button
+                icon="pi pi-refresh"
+                text
+                rounded
+                size="small"
+                :loading="jobsStore.loading"
+                @click="jobsStore.refresh()"
+                v-tooltip="'Refresh'"
+              />
+            </div>
+          </template>
+          <template #content>
+            <!-- Empty state -->
+            <div v-if="recentJobs.length === 0" class="activity-empty">
+              <i class="pi pi-inbox"></i>
+              <p>No recent activity</p>
+              <span class="empty-hint">Run a search to see job progress here.</span>
+            </div>
+
+            <!-- Job activity list -->
+            <div v-else class="job-activity-list">
+              <div 
+                v-for="job in recentJobs" 
+                :key="job.id" 
+                class="job-activity-item"
+                :class="[`status-${job.status}`]"
+              >
+                <!-- Job icon based on type -->
+                <div class="job-icon">
+                  <i :class="getJobTypeIcon(job.type)"></i>
+                </div>
+
+                <!-- Job details -->
+                <div class="job-details">
+                  <div class="job-title">{{ job.description }}</div>
+                  <div class="job-meta">
+                    <Tag :value="getJobTypeLabel(job.type)" severity="secondary" class="type-tag" />
+                    <span class="job-time">{{ formatJobTime(job.createdAt) }}</span>
+                  </div>
+
+                  <!-- Progress/Result details for completed scrape jobs -->
+                  <div v-if="job.status === 'completed' && job.type === 'scrape' && job.result" class="job-result">
+                    <div class="result-stats">
+                      <span class="stat-item">
+                        <i class="pi pi-search"></i>
+                        {{ job.result.jobsFound ?? 0 }} found
+                      </span>
+                      <span class="stat-item success">
+                        <i class="pi pi-plus-circle"></i>
+                        {{ job.result.jobsCreated ?? 0 }} new
+                      </span>
+                      <span v-if="job.result.duplicatesSkipped" class="stat-item muted">
+                        <i class="pi pi-copy"></i>
+                        {{ job.result.duplicatesSkipped }} duplicates
+                      </span>
+                      <span v-if="job.result.duration" class="stat-item muted">
+                        <i class="pi pi-clock"></i>
+                        {{ formatDuration(job.result.duration as number) }}
+                      </span>
+                    </div>
+                    <!-- Source breakdown -->
+                    <div v-if="getSourceBreakdown(job)" class="source-breakdown">
+                      <span class="breakdown-label">By source:</span>
+                      {{ getSourceBreakdown(job) }}
+                    </div>
+                  </div>
+
+                  <!-- Progress for AI classify jobs -->
+                  <div v-if="job.status === 'completed' && job.type === 'ai-classify' && job.result" class="job-result">
+                    <div class="result-stats">
+                      <span class="stat-item success">
+                        <i class="pi pi-check"></i>
+                        {{ job.result.classified ?? job.result.successful ?? 0 }} classified
+                      </span>
+                    </div>
+                  </div>
+
+                  <!-- Progress message -->
+                  <div v-if="job.status === 'running' && job.progress" class="job-progress">
+                    {{ job.progress }}
+                  </div>
+
+                  <!-- Error message -->
+                  <div v-if="job.status === 'failed' && job.error" class="job-error">
+                    <i class="pi pi-exclamation-triangle"></i>
+                    <span>{{ job.error }}</span>
+                  </div>
+                </div>
+
+                <!-- Status indicator -->
+                <div class="job-status-icon">
+                  <ProgressSpinner v-if="job.status === 'running'" style="width: 24px; height: 24px" strokeWidth="4" />
+                  <i v-else-if="job.status === 'completed'" class="pi pi-check-circle text-green-500" />
+                  <i v-else-if="job.status === 'failed'" class="pi pi-times-circle text-red-500" />
+                  <i v-else class="pi pi-clock text-gray-400" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Polling indicator -->
+            <div v-if="jobsStore.isPolling" class="polling-status">
+              <span class="polling-dot"></span>
+              Auto-refreshing
+            </div>
+          </template>
+        </Card>
       </div>
     </main>
 
@@ -821,6 +1029,263 @@ function formatDate(dateString?: string | null): string {
 
 .w-full {
   width: 100%;
+}
+
+/* Job Activity Section */
+.job-activity-section {
+  margin-top: 1.5rem;
+  border: 1px solid #e2e8f0;
+}
+
+.activity-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.activity-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.activity-title i {
+  color: var(--p-primary-color, #3b82f6);
+}
+
+.activity-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem 1rem;
+  text-align: center;
+  color: #64748b;
+}
+
+.activity-empty i {
+  font-size: 2rem;
+  color: #cbd5e1;
+  margin-bottom: 0.75rem;
+}
+
+.activity-empty p {
+  margin: 0;
+  font-weight: 500;
+  color: #475569;
+}
+
+.activity-empty .empty-hint {
+  font-size: 0.75rem;
+  color: #94a3b8;
+  margin-top: 0.25rem;
+}
+
+.job-activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.job-activity-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 1rem;
+  background: #f8fafc;
+  border-radius: 8px;
+  border-left: 3px solid #e2e8f0;
+  transition: background-color 0.15s ease;
+}
+
+.job-activity-item:hover {
+  background: #f1f5f9;
+}
+
+.job-activity-item.status-pending {
+  border-left-color: #94a3b8;
+}
+
+.job-activity-item.status-running {
+  border-left-color: #3b82f6;
+  background: #eff6ff;
+}
+
+.job-activity-item.status-completed {
+  border-left-color: #22c55e;
+}
+
+.job-activity-item.status-failed {
+  border-left-color: #ef4444;
+  background: #fef2f2;
+}
+
+.job-icon {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: white;
+  border-radius: 8px;
+  color: #64748b;
+  flex-shrink: 0;
+  border: 1px solid #e2e8f0;
+}
+
+.job-icon i {
+  font-size: 1rem;
+}
+
+.job-details {
+  flex: 1;
+  min-width: 0;
+}
+
+.job-title {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: #1e293b;
+  line-height: 1.4;
+  margin-bottom: 0.375rem;
+}
+
+.job-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.type-tag {
+  font-size: 0.6875rem;
+}
+
+.job-time {
+  font-size: 0.75rem;
+  color: #94a3b8;
+}
+
+.job-result {
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid #e2e8f0;
+}
+
+.result-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.stat-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: #475569;
+}
+
+.stat-item i {
+  font-size: 0.75rem;
+}
+
+.stat-item.success {
+  color: #16a34a;
+}
+
+.stat-item.muted {
+  color: #94a3b8;
+}
+
+.source-breakdown {
+  margin-top: 0.375rem;
+  font-size: 0.6875rem;
+  color: #64748b;
+}
+
+.breakdown-label {
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.job-progress {
+  margin-top: 0.375rem;
+  font-size: 0.75rem;
+  color: #3b82f6;
+}
+
+.job-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  padding: 0.5rem;
+  background: #fef2f2;
+  border-radius: 4px;
+  color: #dc2626;
+  font-size: 0.75rem;
+}
+
+.job-error i {
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+}
+
+.job-status-icon {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+}
+
+.job-status-icon i {
+  font-size: 1.25rem;
+}
+
+.text-green-500 {
+  color: #22c55e;
+}
+
+.text-red-500 {
+  color: #ef4444;
+}
+
+.text-gray-400 {
+  color: #9ca3af;
+}
+
+.polling-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #e2e8f0;
+  font-size: 0.6875rem;
+  color: #22c55e;
+}
+
+.polling-dot {
+  width: 6px;
+  height: 6px;
+  background: #22c55e;
+  border-radius: 50%;
+  animation: pulse 2s infinite;
+}
+
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
 }
 
 @media (max-width: 768px) {

@@ -5,10 +5,10 @@
 
 import { and, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import type { JobResponse, JobStatus, JobSummary, JobType } from '../../../shared/types/jobs';
 import { db } from '../../db';
 import { jobQueue } from '../../db/schema/job-queue';
 import { type AuthVariables, authMiddleware } from '../../middleware/auth';
-import type { JobResponse, JobStatus, JobSummary, JobType } from '../../../shared/types/jobs';
 
 /**
  * Jobs router
@@ -196,17 +196,17 @@ jobsRoutes.get('/', async (c) => {
   const limitParam = c.req.query('limit');
   const sinceParam = c.req.query('since');
 
-  const limit = Math.min(Math.max(parseInt(limitParam || '20', 10), 1), 100);
+  const limit = Math.min(Math.max(Number.parseInt(limitParam || '20', 10), 1), 100);
 
   // Build conditions
   const conditions: ReturnType<typeof eq>[] = [];
 
   // Filter by status if specified
   if (statusParam) {
-    const statuses = statusParam.split(',').filter((s) => 
-      ['pending', 'running', 'completed', 'failed'].includes(s)
-    ) as JobStatus[];
-    
+    const statuses = statusParam
+      .split(',')
+      .filter((s) => ['pending', 'running', 'completed', 'failed'].includes(s)) as JobStatus[];
+
     if (statuses.length > 0) {
       conditions.push(inArray(jobQueue.status, statuses));
     }
@@ -243,7 +243,7 @@ jobsRoutes.get('/', async (c) => {
 
   // Get summary counts (for user's jobs only, within last hour for active jobs)
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-  
+
   const summaryResult = await db
     .select({
       status: jobQueue.status,
@@ -255,10 +255,7 @@ jobsRoutes.get('/', async (c) => {
         // Show pending/running regardless of age
         inArray(jobQueue.status, ['pending', 'running']),
         // Show completed/failed only if recent
-        and(
-          inArray(jobQueue.status, ['completed', 'failed']),
-          gte(jobQueue.createdAt, oneHourAgo)
-        )
+        and(inArray(jobQueue.status, ['completed', 'failed']), gte(jobQueue.createdAt, oneHourAgo))
       )
     )
     .groupBy(jobQueue.status);

@@ -18,8 +18,8 @@ export const jobSources = [
   'arbeitsagentur',
   'careerjet',
   'stepstone',
-  'linkedin',   // Not implemented - kept for backward compatibility
-  'indeed',     // Not implemented - kept for backward compatibility
+  'linkedin', // Not implemented - kept for backward compatibility
+  'indeed', // Not implemented - kept for backward compatibility
   'manual',
 ] as const;
 export type JobSource = (typeof jobSources)[number];
@@ -84,6 +84,8 @@ export const listings = sqliteTable(
     experienceLevel: text('experience_level', { enum: experienceLevels }),
     relevanceScore: real('relevance_score'), // 0-100 AI-calculated score
     aiSummary: text('ai_summary'), // AI-generated summary
+    matchReasons: text('match_reasons', { mode: 'json' }).$type<string[]>(), // AI match reasons (JSON array)
+    concerns: text('concerns', { mode: 'json' }).$type<string[]>(), // AI concerns (JSON array)
     notes: text('notes'), // User's personal notes about the listing
     postedAt: integer('posted_at', { mode: 'timestamp' }),
     expiresAt: integer('expires_at', { mode: 'timestamp' }),

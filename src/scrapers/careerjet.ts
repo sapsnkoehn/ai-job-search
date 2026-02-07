@@ -288,13 +288,15 @@ export class CareerjetScraper extends BaseScraper {
     const location =
       $job.find('.location, .job-location, [class*="location"]').first().text().trim() || '';
 
-    // Date
-    const dateText = $job.find('.date, .job-date, time, [class*="date"]').first().text().trim();
+    // Date - Careerjet uses .badge inside footer/tags for date like "15 Tage her"
+    const dateText = $job.find('footer .badge, .tags .badge, .date, .job-date, time, [class*="date"]').first().text().trim();
     const datePosted = this.parseRelativeDate(dateText);
 
     // Description/snippet
+    // NOTE: Order matters! 'p' was matching company (<p class="company">) before div.desc
+    // Use more specific 'div.desc' selector and remove generic 'p' to avoid matching company
     const snippet =
-      $job.find('.desc, .job-desc, .description, .snippet, p').first().text().trim() || '';
+      $job.find('div.desc, .job-desc, .job-description, .description, .snippet').first().text().trim() || '';
 
     // Salary
     const salaryText = $job.find('.salary, .job-salary, [class*="salary"]').first().text().trim();
