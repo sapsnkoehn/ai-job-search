@@ -127,6 +127,32 @@ export class CareerjetScraper extends BaseScraper {
 
     console.log(`[${this.name}] Search complete: ${jobs.length} jobs from ${pagesScraped} pages`);
 
+    // Fetch full descriptions for each job from their detail pages
+    if (jobs.length > 0) {
+      console.log(`[${this.name}] Fetching details for ${jobs.length} jobs...`);
+      for (let i = 0; i < jobs.length; i++) {
+        const job = jobs[i];
+        if (job.link) {
+          console.log(`[${this.name}] Fetching details ${i + 1}/${jobs.length}: ${job.title}`);
+          try {
+            const fullText = await this.fetchJobDetails(job.link);
+            if (fullText && fullText.length > (job.snippet?.length || 0)) {
+              job.fullText = fullText;
+              console.log(`[${this.name}] Got full description (${fullText.length} chars)`);
+            }
+          } catch (error) {
+            console.warn(
+              `[${this.name}] Failed to fetch details for job ${i + 1}:`,
+              error instanceof Error ? error.message : error
+            );
+            // Continue with next job - don't fail the whole scrape
+          }
+        }
+      }
+      const withFullText = jobs.filter((j) => j.fullText && j.fullText.length > 100);
+      console.log(`[${this.name}] Fetched full descriptions for ${withFullText.length}/${jobs.length} jobs`);
+    }
+
     return {
       jobs,
       totalFound,
@@ -135,6 +161,142 @@ export class CareerjetScraper extends BaseScraper {
       duration: Date.now() - startTime,
       source: this.source,
     };
+  }
+
+  /**
+   * Fetch full job description from a job detail page
+   * @param url The URL to the job detail page
+   * @returns The full job description text, or null if not available
+   */
+  private async fetchJobDetails(url: string): Promise<string | null> {
+    try {
+      // Rate limit: 2-3 seconds delay before each detail request
+      await this.sleep(2000 + Math.random() * 1000);
+
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
+          'Accept-Encoding': 'gzip, deflate, br',
+          Connection: 'keep-alive',
+        },
+        signal: AbortSignal.timeout(15000), // 15 second timeout
+      });
+
+      if (!response.ok) {
+        console.warn(`[${this.name}] Detail page returned status ${response.status}`);
+        return null;
+      }
+
+      const html = await response.text();
+      const $ = cheerio.load(html);
+
+      // Try to find the full job description using various selectors
+      // Careerjet detail pages typically have description in these elements
+      const descriptionSelectors = [
+        '.job-description',
+        '.job_description',
+        '.description',
+        '#job-description',
+        '#description',
+        'article .content',
+        '.job-content',
+        '.job_content',
+        '.job-details',
+        '.posting-description',
+        '[class*="description"]',
+        '[class*="Description"]',
+        'main article',
+        '.job-body',
+        '.jobad-content',
+      ];
+
+      let fullDescription = '';
+
+      // Try each selector until we find content
+      for (const selector of descriptionSelectors) {
+        const element = $(selector).first();
+        if (element.length > 0) {
+          // Clone and remove unwanted elements
+          const $clone = element.clone();
+          $clone.find('script, style, nav, header, footer, .apply-button, .share-buttons').remove();
+
+          const text = $clone.text().trim();
+          if (text.length > fullDescription.length) {
+            fullDescription = text;
+          }
+        }
+      }
+
+      // If no specific selector worked, try to get main content area
+      if (fullDescription.length < 200) {
+        // Try JSON-LD structured data if available
+        const jsonLd = this.extractJsonLdDescription($);
+        if (jsonLd && jsonLd.length > fullDescription.length) {
+          fullDescription = jsonLd;
+        }
+      }
+
+      // Clean up the description
+      if (fullDescription) {
+        fullDescription = this.cleanText(fullDescription);
+        // Only return if it's substantial enough
+        if (fullDescription.length >= 100) {
+          return fullDescription;
+        }
+      }
+
+      return null;
+    } catch (error) {
+      // Timeout or network error - log and return null
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        console.warn(`[${this.name}] Detail page request timed out`);
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Extract job description from JSON-LD structured data on detail page
+   */
+  private extractJsonLdDescription($: cheerio.CheerioAPI): string | null {
+    try {
+      const scripts = $('script[type="application/ld+json"]');
+      for (let i = 0; i < scripts.length; i++) {
+        const content = $(scripts[i]).html();
+        if (!content) continue;
+
+        const data = JSON.parse(content);
+
+        // Handle direct JobPosting
+        if (data['@type'] === 'JobPosting' && data.description) {
+          return this.cleanText(data.description);
+        }
+
+        // Handle array of items
+        if (Array.isArray(data)) {
+          for (const item of data) {
+            if (item['@type'] === 'JobPosting' && item.description) {
+              return this.cleanText(item.description);
+            }
+          }
+        }
+
+        // Handle @graph format
+        if (data['@graph'] && Array.isArray(data['@graph'])) {
+          for (const item of data['@graph']) {
+            if (item['@type'] === 'JobPosting' && item.description) {
+              return this.cleanText(item.description);
+            }
+          }
+        }
+      }
+    } catch {
+      // JSON parsing failed, ignore
+    }
+    return null;
   }
 
   /**
