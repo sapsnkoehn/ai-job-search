@@ -1028,13 +1028,20 @@ Analyze this job listing against the candidate profile and provide your assessme
 
         // If not relevant or low confidence, return early with nano result
         if (!quickResult.relevant || quickResult.confidence < threshold) {
+          // Create a user-friendly summary instead of technical filter message
+          const userFriendlySummary = this.createUserFriendlyNanoSummary(
+            listing,
+            quickResult.quickReason,
+            quickResult.confidence
+          );
+
           return {
             listingId: listing.id,
             relevanceScore: Math.round(quickResult.confidence * 40), // Scale to 0-40 for filtered jobs
             matchReasons: [],
-            concerns: [quickResult.quickReason],
+            concerns: [this.formatNanoConcern(quickResult.quickReason)],
             suggestedTags: [],
-            summary: `Filtered by quick check: ${quickResult.quickReason}`,
+            summary: userFriendlySummary,
             stage: 'nano',
             nanoConfidence: quickResult.confidence,
             modelUsed: nanoModel,
@@ -1365,6 +1372,13 @@ Analyze this job listing against the candidate profile and provide your assessme
 
         // Check if we should continue to full classification
         if (!nanoParsed.relevant || nanoParsed.confidence < threshold) {
+          // Create a user-friendly summary instead of technical filter message
+          const userFriendlySummary = this.createUserFriendlyNanoSummary(
+            listing,
+            nanoParsed.quickReason,
+            nanoParsed.confidence
+          );
+
           return {
             prompts,
             stages,
@@ -1372,9 +1386,9 @@ Analyze this job listing against the candidate profile and provide your assessme
               listingId: listing.id,
               relevanceScore: Math.round(nanoParsed.confidence * 40),
               matchReasons: [],
-              concerns: [nanoParsed.quickReason],
+              concerns: [this.formatNanoConcern(nanoParsed.quickReason)],
               suggestedTags: [],
-              summary: `Filtered by quick check: ${nanoParsed.quickReason}`,
+              summary: userFriendlySummary,
               stage: 'nano',
               nanoConfidence: nanoParsed.confidence,
               modelUsed: nanoModel,
@@ -1504,6 +1518,75 @@ Analyze this job listing against the candidate profile and provide your assessme
   // ============================================================================
   // Helper Methods
   // ============================================================================
+
+  /**
+   * Create a user-friendly summary for nano-filtered jobs
+   * Instead of technical "[Filtered: 0.30]" messages, provide helpful context
+   */
+  private createUserFriendlyNanoSummary(
+    listing: ListingInput,
+    quickReason: string,
+    confidence: number
+  ): string {
+    // Map common nano reasons to user-friendly explanations
+    const reasonLower = quickReason.toLowerCase();
+
+    if (reasonLower.includes('wrong field') || reasonLower.includes('different field')) {
+      return `This ${listing.title} position at ${listing.company} appears to be in a different field than your target role. Review the full description to confirm.`;
+    }
+
+    if (reasonLower.includes('not relevant') || reasonLower.includes('irrelevant')) {
+      return `Based on initial analysis, this position may not align well with your profile. The role requirements appear to differ from your experience and preferences.`;
+    }
+
+    if (reasonLower.includes('location') || reasonLower.includes('remote')) {
+      return `This position at ${listing.company} may not match your location or remote work preferences. Review the details to confirm.`;
+    }
+
+    if (reasonLower.includes('experience') || reasonLower.includes('senior') || reasonLower.includes('junior')) {
+      return `The experience level for this ${listing.title} role may not match your profile. Consider reviewing the requirements.`;
+    }
+
+    if (reasonLower.includes('skill') || reasonLower.includes('technology')) {
+      return `This position may require different skills than those in your profile. Review the job requirements for more details.`;
+    }
+
+    // Default user-friendly message
+    if (confidence < 0.3) {
+      return `This position appears to have limited alignment with your profile preferences. Review the full description to determine if it's worth pursuing.`;
+    }
+
+    return `${listing.title} at ${listing.company}. Initial analysis suggests this may not be an ideal match, but review the details to confirm.`;
+  }
+
+  /**
+   * Format nano concern reason to be user-friendly
+   * Removes technical jargon and provides actionable feedback
+   */
+  private formatNanoConcern(quickReason: string): string {
+    const reasonLower = quickReason.toLowerCase();
+
+    if (reasonLower.includes('wrong field') || reasonLower.includes('different field')) {
+      return 'Position may be in a different professional field';
+    }
+
+    if (reasonLower.includes('not relevant') || reasonLower.includes('irrelevant')) {
+      return 'Limited alignment with your target role and preferences';
+    }
+
+    if (reasonLower.includes('parse error') || reasonLower.includes('default')) {
+      return 'Unable to fully analyze - manual review recommended';
+    }
+
+    // Clean up technical prefixes and return
+    const cleaned = quickReason
+      .replace(/^(filtered|parsed|not)\s*(by|as|:)?\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // Capitalize first letter
+    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  }
 
   /**
    * Generate a simple summary without AI

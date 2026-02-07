@@ -394,17 +394,12 @@ export async function handleClassifyJob(job: Job<ClassifyJobData>): Promise<Clas
   for (const result of classificationResults) {
     try {
       // Update the listing with classification results
-      // Include stage and model info in aiSummary for transparency
-      const enhancedSummary =
-        result.stage === 'nano'
-          ? `[Filtered: ${result.nanoConfidence?.toFixed(2) ?? 'N/A'}] ${result.summary}`
-          : result.summary;
-
+      // Use the summary directly - it's already user-friendly from the classification service
       await db
         .update(listings)
         .set({
           relevanceScore: result.relevanceScore,
-          aiSummary: enhancedSummary,
+          aiSummary: result.summary,
           matchReasons: result.matchReasons,
           concerns: result.concerns,
           updatedAt: new Date(),
@@ -548,16 +543,12 @@ export async function classifyListingsDirectly(
 
   for (const result of results) {
     try {
-      const enhancedSummary =
-        result.stage === 'nano'
-          ? `[Filtered: ${result.nanoConfidence?.toFixed(2) ?? 'N/A'}] ${result.summary}`
-          : result.summary;
-
+      // Use the summary directly - it's already user-friendly from the classification service
       await db
         .update(listings)
         .set({
           relevanceScore: result.relevanceScore,
-          aiSummary: enhancedSummary,
+          aiSummary: result.summary,
           matchReasons: result.matchReasons,
           concerns: result.concerns,
           updatedAt: new Date(),

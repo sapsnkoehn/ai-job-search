@@ -1,7 +1,10 @@
 /**
  * StepStone Job Scraper
  * HTML scraping based scraper for StepStone.de job search
- * Uses cheerio for parsing HTML, tries JSON-LD first then falls back to HTML
+ * 
+ * Primary method: Parse __PRELOADED_STATE__ JSON embedded in page
+ * Fallback method: HTML parsing with correct data-at selectors
+ * Enhancement: Fetch full descriptions from individual job detail pages
  */
 
 import * as cheerio from 'cheerio';
@@ -11,48 +14,32 @@ import { BaseScraper } from './base';
 import type { JobListing, ScraperConfig, ScraperResult, SearchParams } from './types';
 
 /**
- * JSON-LD job posting structure (Schema.org format)
+ * Structure of a job item in StepStone's __PRELOADED_STATE__
  */
-interface JsonLdJobPosting {
-  '@type': 'JobPosting';
+interface PreloadedJobItem {
+  id: number | string;
   title: string;
-  description: string;
-  datePosted: string;
-  validThrough?: string;
-  employmentType?: string | string[];
-  hiringOrganization: {
-    '@type': 'Organization';
-    name: string;
-    logo?: string;
-  };
-  jobLocation?: {
-    '@type': 'Place';
-    address: {
-      '@type': 'PostalAddress';
-      addressLocality?: string;
-      addressRegion?: string;
-      addressCountry?: string;
-      streetAddress?: string;
-      postalCode?: string;
+  companyName: string;
+  location: string;
+  datePosted?: string;
+  url: string;
+  textSnippet?: string;
+  workFromHome?: string; // "0", "1", "2" etc.
+  salary?: string;
+  employmentType?: string;
+  logo?: string;
+}
+
+/**
+ * Structure of the preloaded state from StepStone
+ */
+interface PreloadedState {
+  'app-unifiedResultlist'?: {
+    searchResults?: {
+      items?: PreloadedJobItem[];
+      totalCount?: number;
     };
   };
-  baseSalary?: {
-    '@type': 'MonetaryAmount';
-    currency: string;
-    value: {
-      '@type': 'QuantitativeValue';
-      minValue?: number;
-      maxValue?: number;
-      value?: number;
-      unitText?: string;
-    };
-  };
-  identifier?: {
-    '@type': 'PropertyValue';
-    name: string;
-    value: string;
-  };
-  url?: string;
 }
 
 /**
@@ -109,6 +96,8 @@ export class StepStoneScraper extends BaseScraper {
         console.log(`[${this.name}] Fetching page ${page} of ${maxPages}`);
         try {
           const url = this.buildSearchUrl(params, page);
+          console.log(`[${this.name}] URL: ${url}`);
+          
           const response = await this.fetchWithRetry(url, {
             headers: this.getHeaders(),
           });
@@ -133,39 +122,55 @@ export class StepStoneScraper extends BaseScraper {
           const html = await response.text();
           const $ = cheerio.load(html);
 
-          // Get total count on first page
-          if (page === 1) {
-            totalFound = this.extractTotalCount($);
-            console.log(`[${this.name}] Total jobs found: ${totalFound}`);
-          }
-
-          // Try JSON-LD first (more structured data)
-          const jsonLdJobs = this.parseJsonLd($);
-
-          if (jsonLdJobs.length > 0) {
-            jobs.push(...jsonLdJobs);
-            console.log(`[${this.name}] Page ${page}: found ${jsonLdJobs.length} jobs (JSON-LD)`);
+          // Try __PRELOADED_STATE__ first (most reliable)
+          const preloadedState = this.extractPreloadedState(html);
+          let pageJobs: JobListing[] = [];
+          
+          if (preloadedState?.['app-unifiedResultlist']?.searchResults?.items) {
+            const items = preloadedState['app-unifiedResultlist'].searchResults.items;
+            console.log(`[${this.name}] Found ${items.length} jobs in __PRELOADED_STATE__`);
+            
+            // Get total count on first page
+            if (page === 1) {
+              totalFound = preloadedState['app-unifiedResultlist'].searchResults.totalCount || 0;
+              console.log(`[${this.name}] Total jobs found: ${totalFound}`);
+            }
+            
+            for (const item of items) {
+              const job = this.mapPreloadedItem(item);
+              if (job) pageJobs.push(job);
+            }
+            console.log(`[${this.name}] Page ${page}: parsed ${pageJobs.length} jobs from __PRELOADED_STATE__`);
           } else {
-            // Fall back to HTML parsing
-            const htmlJobs = this.parseJobCards($);
-            jobs.push(...htmlJobs);
-            console.log(`[${this.name}] Page ${page}: found ${htmlJobs.length} jobs (HTML)`);
+            console.log(`[${this.name}] __PRELOADED_STATE__ not found or empty, falling back to HTML parsing`);
+            
+            // Get total count on first page
+            if (page === 1) {
+              totalFound = this.extractTotalCount($);
+              console.log(`[${this.name}] Total jobs found: ${totalFound}`);
+            }
+            
+            // Fallback to HTML parsing with correct selectors
+            pageJobs = this.parseJobCards($);
+            console.log(`[${this.name}] Page ${page}: parsed ${pageJobs.length} jobs from HTML`);
           }
 
+          jobs.push(...pageJobs);
           pagesScraped++;
 
-          // Check if we should continue
-          const foundJobs = jsonLdJobs.length > 0 ? jsonLdJobs.length : 0;
-          if (foundJobs === 0 && this.parseJobCards($).length === 0) {
-            console.log(`[${this.name}] Reached end of results`);
+          // Check if we should continue (no jobs found means end of results)
+          if (pageJobs.length === 0) {
+            console.log(`[${this.name}] No jobs found on page ${page}, reached end of results`);
             break;
           }
 
           // Delay before next page (except last)
           if (page < maxPages) {
-            await this.delayBetweenPages(2500); // 2.5 seconds for HTML scraping
+            const delay = 2000 + Math.random() * 1000; // 2-3 seconds
+            await this.delayBetweenPages(delay);
           }
         } catch (error) {
+          console.error(`[${this.name}] Error on page ${page}:`, error);
           errors.push(
             this.createError(
               'PARSE_ERROR',
@@ -175,7 +180,15 @@ export class StepStoneScraper extends BaseScraper {
           );
         }
       }
+      
+      // Fetch full descriptions from detail pages
+      if (jobs.length > 0) {
+        console.log(`[${this.name}] Fetching details for ${jobs.length} jobs...`);
+        await this.fetchAllJobDetails(jobs);
+      }
+      
     } catch (error) {
+      console.error(`[${this.name}] Search error:`, error);
       errors.push(
         this.createError(
           'SEARCH_ERROR',
@@ -196,6 +209,182 @@ export class StepStoneScraper extends BaseScraper {
       duration: Date.now() - startTime,
       source: this.source,
     };
+  }
+
+  /**
+   * Extract __PRELOADED_STATE__ JSON from HTML
+   */
+  private extractPreloadedState(html: string): PreloadedState | null {
+    try {
+      // Match the __PRELOADED_STATE__ assignment
+      const patterns = [
+        /window\.__PRELOADED_STATE__\s*=\s*({[\s\S]*?});?\s*<\/script>/,
+        /window\.__PRELOADED_STATE__\s*=\s*({[\s\S]*?});\s*window\./,
+        /__PRELOADED_STATE__\s*=\s*({[\s\S]*?});/,
+      ];
+      
+      for (const pattern of patterns) {
+        const match = html.match(pattern);
+        if (match?.[1]) {
+          try {
+            return JSON.parse(match[1]) as PreloadedState;
+          } catch {
+            // Try to fix common JSON issues
+            const fixed = match[1]
+              .replace(/undefined/g, 'null')
+              .replace(/'/g, '"');
+            try {
+              return JSON.parse(fixed) as PreloadedState;
+            } catch {
+              // Continue to next pattern
+            }
+          }
+        }
+      }
+      
+      return null;
+    } catch (error) {
+      console.warn(`[${this.name}] Failed to extract __PRELOADED_STATE__:`, error);
+      return null;
+    }
+  }
+
+  /**
+   * Map a preloaded job item to our JobListing format
+   */
+  private mapPreloadedItem(item: PreloadedJobItem): JobListing | null {
+    if (!item.title || !item.companyName) {
+      return null;
+    }
+
+    const externalId = String(item.id);
+    
+    // Build full URL
+    let link = item.url || '';
+    if (link && !link.startsWith('http')) {
+      link = `https://www.stepstone.de${link}`;
+    }
+
+    // Determine remote status from workFromHome field
+    // "0" = no remote, "1" = partially remote, "2" = fully remote
+    const isRemote = item.workFromHome === '2' || 
+                     item.workFromHome === '1' ||
+                     this.detectRemote(item.title, item.location);
+
+    // Parse salary if present
+    const salary = item.salary ? this.parseSalary(item.salary) : undefined;
+
+    return this.normalizeJob({
+      externalId,
+      title: item.title,
+      company: item.companyName,
+      location: item.location || '',
+      datePosted: item.datePosted || new Date().toISOString(),
+      link,
+      snippet: item.textSnippet || '',
+      salary,
+      isRemote,
+      metadata: {
+        employmentType: item.employmentType,
+        logo: item.logo,
+        workFromHome: item.workFromHome,
+      },
+    });
+  }
+
+  /**
+   * Fetch full job descriptions for all jobs
+   */
+  private async fetchAllJobDetails(jobs: JobListing[]): Promise<void> {
+    for (let i = 0; i < jobs.length; i++) {
+      const job = jobs[i];
+      
+      if (!job.link) continue;
+      
+      console.log(`[${this.name}] Fetching details ${i + 1}/${jobs.length}: ${job.title.substring(0, 50)}...`);
+      
+      try {
+        const fullText = await this.fetchJobDetails(job.link);
+        if (fullText) {
+          job.fullText = fullText;
+          console.log(`[${this.name}] Got description: ${fullText.length} chars`);
+        }
+      } catch (error) {
+        console.warn(`[${this.name}] Failed to fetch details for job ${job.externalId}:`, error);
+      }
+      
+      // Rate limit: 2-3 seconds between detail page requests
+      if (i < jobs.length - 1) {
+        const delay = 2000 + Math.random() * 1000;
+        await this.sleep(delay);
+      }
+    }
+  }
+
+  /**
+   * Fetch full job description from a detail page
+   */
+  private async fetchJobDetails(url: string): Promise<string | null> {
+    try {
+      const response = await this.fetchWithRetry(url, {
+        headers: this.getHeaders(),
+      });
+
+      if (!response.ok) {
+        console.warn(`[${this.name}] Detail page returned status ${response.status}`);
+        return null;
+      }
+
+      const html = await response.text();
+      const $ = cheerio.load(html);
+
+      // Try multiple selectors for description
+      const selectors = [
+        '.at-section-text-description',
+        '[data-at="job-ad-description"]',
+        '[data-at="section-description"]',
+        '.job-ad-display-description',
+        '.job-description',
+        'article .description',
+        '[class*="Description"]',
+      ];
+
+      for (const selector of selectors) {
+        const element = $(selector);
+        if (element.length > 0) {
+          // Clone and clean the content
+          const $clone = element.clone();
+          $clone.find('style, script').remove();
+          const text = $clone.text().trim();
+          
+          if (text && text.length > 50) {
+            return this.cleanText(text);
+          }
+        }
+      }
+
+      // Try to get description from __PRELOADED_STATE__ on detail page
+      const preloadedState = this.extractPreloadedState(html);
+      if (preloadedState) {
+        // Look for description in various places in the preloaded state
+        const stateStr = JSON.stringify(preloadedState);
+        const descMatch = stateStr.match(/"description"\s*:\s*"([^"]{100,})"/);
+        if (descMatch) {
+          return this.cleanText(descMatch[1]);
+        }
+      }
+
+      // Fallback: get any substantial text from article
+      const articleText = $('article').text().trim();
+      if (articleText && articleText.length > 200) {
+        return this.cleanText(articleText.substring(0, 5000));
+      }
+
+      return null;
+    } catch (error) {
+      console.warn(`[${this.name}] Error fetching job details:`, error);
+      return null;
+    }
   }
 
   /**
@@ -263,140 +452,47 @@ export class StepStoneScraper extends BaseScraper {
    */
   private extractTotalCount($: cheerio.CheerioAPI): number {
     try {
-      // Look for count in header
-      const countText =
-        $('[data-testid="search-results-count"], .search-result-count, h1').first().text() ||
-        $('[class*="ResultCount"]').text();
+      // Look for count in various places
+      const selectors = [
+        '[data-at="search-result-count"]',
+        '[data-testid="search-results-count"]',
+        '.search-result-count',
+        '[class*="ResultCount"]',
+        'h1',
+      ];
 
-      // Extract number
-      const match = countText.replace(/[.,\s]/g, '').match(/(\d+)/);
-      return match ? Number.parseInt(match[1], 10) : 0;
+      for (const selector of selectors) {
+        const text = $(selector).first().text();
+        if (text) {
+          // Extract number - look for patterns like "1.234 Jobs" or "1234 Stellenangebote"
+          const match = text.replace(/[.,\s]/g, '').match(/(\d+)/);
+          if (match) {
+            const count = Number.parseInt(match[1], 10);
+            if (count > 0) return count;
+          }
+        }
+      }
+      
+      return 0;
     } catch {
       return 0;
     }
   }
 
   /**
-   * Parse JSON-LD structured data from the page
-   */
-  private parseJsonLd($: cheerio.CheerioAPI): JobListing[] {
-    const jobs: JobListing[] = [];
-
-    // Find all JSON-LD script tags
-    $('script[type="application/ld+json"]').each((_, element) => {
-      try {
-        const content = $(element).html();
-        if (!content) return;
-
-        const data = JSON.parse(content);
-
-        // Handle array of job postings
-        if (Array.isArray(data)) {
-          for (const item of data) {
-            if (item['@type'] === 'JobPosting') {
-              const job = this.mapJsonLdJob(item as JsonLdJobPosting);
-              if (job) jobs.push(job);
-            }
-          }
-        }
-        // Handle single job posting
-        else if (data['@type'] === 'JobPosting') {
-          const job = this.mapJsonLdJob(data as JsonLdJobPosting);
-          if (job) jobs.push(job);
-        }
-        // Handle graph format
-        else if (data['@graph']) {
-          for (const item of data['@graph']) {
-            if (item['@type'] === 'JobPosting') {
-              const job = this.mapJsonLdJob(item as JsonLdJobPosting);
-              if (job) jobs.push(job);
-            }
-          }
-        }
-      } catch {
-        // Invalid JSON, skip
-      }
-    });
-
-    return jobs;
-  }
-
-  /**
-   * Map JSON-LD job posting to our format
-   */
-  private mapJsonLdJob(data: JsonLdJobPosting): JobListing | null {
-    if (!data.title || !data.hiringOrganization) return null;
-
-    // Build location string
-    const address = data.jobLocation?.address;
-    const locationParts: string[] = [];
-    if (address?.addressLocality) locationParts.push(address.addressLocality);
-    if (address?.addressRegion) locationParts.push(address.addressRegion);
-    const location = locationParts.join(', ');
-
-    // Extract salary
-    let salary = undefined;
-    if (data.baseSalary?.value) {
-      const salaryValue = data.baseSalary.value;
-      salary = {
-        min: salaryValue.minValue,
-        max: salaryValue.maxValue || salaryValue.value,
-        currency: data.baseSalary.currency || 'EUR',
-        period: this.mapUnitText(salaryValue.unitText),
-      };
-    }
-
-    // Extract ID
-    const externalId =
-      data.identifier?.value ||
-      this.extractIdFromUrl(data.url || '') ||
-      this.generateId(data.title);
-
-    return this.normalizeJob({
-      externalId,
-      title: data.title,
-      company: data.hiringOrganization.name,
-      location,
-      datePosted: data.datePosted || new Date().toISOString(),
-      link: data.url || '',
-      snippet: this.truncateText(this.cleanText(data.description), 500),
-      fullText: data.description,
-      salary,
-      isRemote: this.detectRemote(data.title, location),
-      metadata: {
-        employmentType: data.employmentType,
-        validThrough: data.validThrough,
-        logo: data.hiringOrganization.logo,
-      },
-    });
-  }
-
-  /**
-   * Map unit text to salary period
-   */
-  private mapUnitText(unitText?: string): 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly' {
-    if (!unitText) return 'yearly';
-
-    const lower = unitText.toLowerCase();
-    if (lower.includes('hour') || lower.includes('stunde')) return 'hourly';
-    if (lower.includes('day') || lower.includes('tag')) return 'daily';
-    if (lower.includes('week') || lower.includes('woche')) return 'weekly';
-    if (lower.includes('month') || lower.includes('monat')) return 'monthly';
-    return 'yearly';
-  }
-
-  /**
    * Parse job cards from HTML (fallback method)
+   * Uses the correct data-at selectors discovered through research
    */
   private parseJobCards($: cheerio.CheerioAPI): JobListing[] {
     const jobs: JobListing[] = [];
 
-    // StepStone job card selectors
+    // StepStone job card selectors - prioritize data-at selectors
     const jobSelectors = [
+      'article[data-at="job-item"]',
+      '[data-at="job-item"]',
       '[data-testid="job-item"]',
       'article[data-job-id]',
       '.job-element',
-      '.res-1p8vi5b',
       '[class*="JobCard"]',
     ];
 
@@ -441,16 +537,19 @@ export class StepStoneScraper extends BaseScraper {
   }
 
   /**
-   * Parse a single job card
+   * Parse a single job card using correct data-at selectors
    */
   private parseJobCard($: cheerio.CheerioAPI, $job: cheerio.Cheerio<AnyNode>): JobListing | null {
     // Remove any style tags to prevent CSS from being captured in text
     $job.find('style, script').remove();
 
-    // Title and link - be specific to avoid picking up CSS/style content
-    const $titleLink = $job.find('a[data-testid="job-item-title"]').first();
+    // Title and link - use data-at selectors first
+    const $titleLink = 
+      $job.find('a[data-at="job-item-title"]').first() ||
+      $job.find('a[data-testid="job-item-title"]').first();
+    
     const $fallbackLink =
-      $titleLink.length === 0 ? $job.find('a[href*="/stellenangebote/"]').first() : $titleLink;
+      $titleLink.length === 0 ? $job.find('a[href*="/stellenangebote"]').first() : $titleLink;
 
     // Clone and remove nested style/script before getting text
     const $cleanLink = $fallbackLink.clone();
@@ -471,32 +570,42 @@ export class StepStoneScraper extends BaseScraper {
     const externalId =
       $job.attr('data-job-id') ||
       $job.attr('data-id') ||
+      $job.attr('data-at-job-id') ||
       this.extractIdFromUrl(link) ||
       this.generateId(title);
 
-    // Company - use specific selectors, avoid wildcard class matches
+    // Company - use data-at selectors first
     const company =
+      $job.find('[data-at="job-item-company-name"]').first().text().trim() ||
       $job.find('[data-testid="job-item-company"]').first().text().trim() ||
       $job.find('.company, .employer').first().text().trim() ||
       'Unknown Company';
 
-    // Location - use specific selectors
+    // Location - use data-at selectors first
     const location =
+      $job.find('[data-at="job-item-location"]').first().text().trim() ||
       $job.find('[data-testid="job-item-location"]').first().text().trim() ||
       $job.find('.location').first().text().trim() ||
       '';
 
     // Date
-    const dateText = $job.find('time, .date').first().text().trim();
+    const dateText = 
+      $job.find('[data-at="job-item-date"]').first().text().trim() ||
+      $job.find('time, .date').first().text().trim();
     const datePosted = this.parseRelativeDate(dateText);
 
-    // Description - be more specific
+    // Description/snippet
     const snippet =
-      $job.find('[data-testid*="description"], .snippet').first().text().trim() ||
+      $job.find('[data-at="job-item-snippet"]').first().text().trim() ||
+      $job.find('[data-testid*="description"]').first().text().trim() ||
+      $job.find('.snippet').first().text().trim() ||
       $job.find('p').not('script').first().text().trim();
 
     // Salary
-    const salaryText = $job.find('[data-testid*="salary"], .salary').first().text().trim();
+    const salaryText = 
+      $job.find('[data-at="job-item-salary"]').first().text().trim() ||
+      $job.find('[data-testid*="salary"]').first().text().trim() ||
+      $job.find('.salary').first().text().trim();
     const salary = this.parseSalary(salaryText);
 
     // Full URL
@@ -522,7 +631,13 @@ export class StepStoneScraper extends BaseScraper {
     if (!url) return undefined;
 
     // StepStone URLs often have format: /stellenangebote--{id}
-    const patterns = [/stellenangebote--(\d+)/, /job\/(\d+)/, /[?&]id=(\d+)/, /--(\d{6,})/];
+    const patterns = [
+      /stellenangebote--[^/]*--(\d+)/,
+      /stellenangebote--(\d+)/,
+      /job\/(\d+)/,
+      /[?&]id=(\d+)/,
+      /--(\d{6,})/,
+    ];
 
     for (const pattern of patterns) {
       const match = url.match(pattern);
@@ -580,7 +695,7 @@ export class StepStoneScraper extends BaseScraper {
       return now.toISOString();
     }
 
-    // Try parsing as date
+    // Try parsing as ISO date
     try {
       const parsed = new Date(dateText);
       if (!Number.isNaN(parsed.getTime())) {
