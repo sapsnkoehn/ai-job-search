@@ -1,0 +1,5 @@
+# Deployment helper - ignore sensitive files
+.env
+state.json
+*.pyc
+__pycache__/
