@@ -285,8 +285,8 @@ export async function handleClassifyJob(job: Job<ClassifyJobData>): Promise<Clas
   const mergedPreferences = mergePreferences(dbPrefs, jobPreferences);
 
   // Log classifier configuration
-  const nanoModel = mergedPreferences.nanoModel || 'gpt-4.1-nano';
-  const fullModel = mergedPreferences.fullModel || 'gpt-4.1';
+  const nanoModel = mergedPreferences.nanoModel || 'gpt-5-nano';
+  const fullModel = mergedPreferences.fullModel || 'gpt-5.2';
   const nanoThreshold = mergedPreferences.nanoThreshold ?? 0.5;
 
   console.log('[ClassifyHandler] Merged preferences:', {

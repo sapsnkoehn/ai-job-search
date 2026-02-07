@@ -185,3 +185,14 @@ export const relaxedRateLimiter = createRateLimiter({
   max: 200,
   windowMs: 60000, // 1 minute
 });
+
+/**
+ * Bulk operation rate limiter - higher limits for batch operations
+ * Allows more requests since bulk operations count as single requests
+ * but may involve many database operations
+ */
+export const bulkOperationRateLimiter = createRateLimiter({
+  max: 50,
+  windowMs: 60000, // 1 minute, 50 bulk operations
+  message: 'Too many bulk operations, please try again later',
+});

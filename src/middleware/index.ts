@@ -28,6 +28,7 @@ export {
   rateLimitMiddleware,
   strictRateLimiter,
   relaxedRateLimiter,
+  bulkOperationRateLimiter,
   createRateLimiter,
   stopRateLimitCleanup,
   clearRateLimitStore,

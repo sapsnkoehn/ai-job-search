@@ -120,8 +120,8 @@ function dbToSettings(record: typeof userPreferences.$inferSelect | null | undef
       dealBreakers: [],
       niceToHaves: [],
       // Classifier
-      nanoModel: 'gpt-4.1-nano',
-      fullModel: 'gpt-4.1',
+      nanoModel: 'gpt-5-nano',
+      fullModel: 'gpt-5.2',
       autoClassify: true,
       nanoThreshold: 0.5,
       // Search defaults
@@ -164,8 +164,8 @@ function dbToSettings(record: typeof userPreferences.$inferSelect | null | undef
     dealBreakers: record.dealBreakers || [],
     niceToHaves: record.niceToHaves || [],
     // Classifier
-    nanoModel: record.nanoModel || 'gpt-4.1-nano',
-    fullModel: record.fullModel || 'gpt-4.1',
+    nanoModel: record.nanoModel || 'gpt-5-nano',
+    fullModel: record.fullModel || 'gpt-5.2',
     autoClassify: record.autoClassify ?? true,
     nanoThreshold: record.nanoThreshold ?? 0.5,
     // Search defaults

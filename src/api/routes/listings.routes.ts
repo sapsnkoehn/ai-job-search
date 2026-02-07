@@ -9,7 +9,7 @@ import { Hono } from 'hono';
 import { db } from '../../db';
 import { type JobSource, type ListingStatus, listings } from '../../db/schema/listings';
 import { type AuthVariables, authMiddleware } from '../../middleware/auth';
-import { strictRateLimiter } from '../../middleware/rate-limit';
+import { bulkOperationRateLimiter } from '../../middleware/rate-limit';
 import {
   bulkDeleteSchema,
   bulkUpdateSchema,
@@ -107,7 +107,7 @@ listingsRoutes.get('/stats', async (c) => {
 
 listingsRoutes.post(
   '/bulk-update',
-  strictRateLimiter,
+  bulkOperationRateLimiter,
   zValidator('json', bulkUpdateSchema),
   async (c) => {
     const userId = c.get('userId');
@@ -153,7 +153,7 @@ listingsRoutes.post(
 
 listingsRoutes.delete(
   '/bulk',
-  strictRateLimiter,
+  bulkOperationRateLimiter,
   zValidator('json', bulkDeleteSchema),
   async (c) => {
     const userId = c.get('userId');
