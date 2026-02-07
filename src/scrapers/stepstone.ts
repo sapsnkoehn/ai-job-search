@@ -60,7 +60,7 @@ interface JsonLdJobPosting {
  */
 export const defaultStepStoneConfig: Partial<ScraperConfig> = {
   name: 'stepstone',
-  maxPages: 5,
+  maxPages: 2, // Default to 2 pages for rate limiting
   rateLimit: 0.25, // 1 request per 4 seconds - be very respectful
   retryAttempts: 3,
   timeout: 30000,
@@ -100,8 +100,13 @@ export class StepStoneScraper extends BaseScraper {
     let totalFound = 0;
     let pagesScraped = 0;
 
+    const maxPages = this.getEffectiveMaxPages(params.maxPages);
+
+    console.log(`[${this.name}] Starting search with maxPages=${maxPages}`);
+
     try {
-      for (let page = 1; page <= this.config.maxPages; page++) {
+      for (let page = 1; page <= maxPages; page++) {
+        console.log(`[${this.name}] Fetching page ${page} of ${maxPages}`);
         try {
           const url = this.buildSearchUrl(params, page);
           const response = await this.fetchWithRetry(url, {
@@ -119,6 +124,7 @@ export class StepStoneScraper extends BaseScraper {
 
             // If blocked, stop
             if (response.status === 403 || response.status === 429) {
+              console.log(`[${this.name}] Blocked with status ${response.status}, stopping`);
               break;
             }
             continue;
@@ -130,6 +136,7 @@ export class StepStoneScraper extends BaseScraper {
           // Get total count on first page
           if (page === 1) {
             totalFound = this.extractTotalCount($);
+            console.log(`[${this.name}] Total jobs found: ${totalFound}`);
           }
 
           // Try JSON-LD first (more structured data)
@@ -137,10 +144,12 @@ export class StepStoneScraper extends BaseScraper {
 
           if (jsonLdJobs.length > 0) {
             jobs.push(...jsonLdJobs);
+            console.log(`[${this.name}] Page ${page}: found ${jsonLdJobs.length} jobs (JSON-LD)`);
           } else {
             // Fall back to HTML parsing
             const htmlJobs = this.parseJobCards($);
             jobs.push(...htmlJobs);
+            console.log(`[${this.name}] Page ${page}: found ${htmlJobs.length} jobs (HTML)`);
           }
 
           pagesScraped++;
@@ -148,7 +157,13 @@ export class StepStoneScraper extends BaseScraper {
           // Check if we should continue
           const foundJobs = jsonLdJobs.length > 0 ? jsonLdJobs.length : 0;
           if (foundJobs === 0 && this.parseJobCards($).length === 0) {
+            console.log(`[${this.name}] Reached end of results`);
             break;
+          }
+
+          // Delay before next page (except last)
+          if (page < maxPages) {
+            await this.delayBetweenPages(2500); // 2.5 seconds for HTML scraping
           }
         } catch (error) {
           errors.push(
@@ -170,6 +185,8 @@ export class StepStoneScraper extends BaseScraper {
         )
       );
     }
+
+    console.log(`[${this.name}] Search complete: ${jobs.length} jobs from ${pagesScraped} pages`);
 
     return {
       jobs,

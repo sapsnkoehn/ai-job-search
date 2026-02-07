@@ -7,6 +7,7 @@ import type {
   PaginationMeta,
   UpdateListingRequest,
 } from '@/types';
+import type { ReclassifyResponse } from '@/api/listings';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 
@@ -185,6 +186,30 @@ export const useListingsStore = defineStore('listings', () => {
     }
   }
 
+  async function reclassifyListing(id: string): Promise<ReclassifyResponse | null> {
+    // Note: We don't set loading.value here to allow separate loading state for reclassify
+    error.value = null;
+
+    try {
+      const response = await listingsApi.reclassifyListing(id);
+      const updatedListing = response.listing;
+
+      // Update in listings array
+      const index = listings.value.findIndex((l: Listing) => l.id === id);
+      if (index !== -1) {
+        listings.value[index] = updatedListing;
+      }
+      // Update current listing if same
+      if (currentListing.value?.id === id) {
+        currentListing.value = updatedListing;
+      }
+      return response;
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : 'Failed to reclassify listing';
+      return null;
+    }
+  }
+
   function setFilters(newFilters: ListingFilters): void {
     filters.value = { ...filters.value, ...newFilters };
   }
@@ -245,6 +270,7 @@ export const useListingsStore = defineStore('listings', () => {
     bulkUpdate,
     bulkDelete,
     fetchStats,
+    reclassifyListing,
     setFilters,
     clearFilters,
     setPage,

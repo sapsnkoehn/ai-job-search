@@ -39,6 +39,7 @@ const newSearch = ref({
   schedule: 'daily' as const,
   isActive: true,
   notifyOnResults: true,
+  maxPages: 2,
 });
 
 // Form model for editing
@@ -50,6 +51,7 @@ const editForm = ref({
   schedule: 'daily' as string,
   isActive: true,
   notifyOnResults: true,
+  maxPages: 2,
 });
 
 const sourceOptions = JOB_SOURCES.map((source) => ({
@@ -75,6 +77,7 @@ function openCreateDialog() {
     schedule: 'daily',
     isActive: true,
     notifyOnResults: true,
+    maxPages: 2,
   };
   showCreateDialog.value = true;
 }
@@ -95,6 +98,7 @@ async function handleCreate() {
     searchParams: {
       keywords: newSearch.value.keywords,
       location: newSearch.value.location || undefined,
+      maxPages: newSearch.value.maxPages,
     },
     sources: newSearch.value.sources as (typeof JOB_SOURCES)[number][],
     schedule: newSearch.value.schedule,
@@ -134,6 +138,7 @@ function openEditDialog(search: SavedSearch) {
     schedule: search.schedule,
     isActive: search.isActive,
     notifyOnResults: search.notifyOnResults,
+    maxPages: search.searchParams?.maxPages ?? 2,
   };
   showEditDialog.value = true;
 }
@@ -156,6 +161,7 @@ async function handleUpdate() {
     searchParams: {
       keywords: editForm.value.keywords,
       location: editForm.value.location || undefined,
+      maxPages: editForm.value.maxPages,
     },
     sources: editForm.value.sources as (typeof JOB_SOURCES)[number][],
     schedule: editForm.value.schedule as (typeof SCHEDULE_OPTIONS)[number],
@@ -467,6 +473,19 @@ function formatDate(dateString?: string | null): string {
           />
         </div>
 
+        <div class="form-field">
+          <label for="maxPages">Max pages per source</label>
+          <InputNumber
+            id="maxPages"
+            v-model="newSearch.maxPages"
+            :min="1"
+            :max="5"
+            showButtons
+            class="w-full"
+          />
+          <small class="form-hint">Number of result pages to fetch from each source (1-5)</small>
+        </div>
+
         <div class="form-field switch-field">
           <label for="isActive">Active</label>
           <InputSwitch id="isActive" v-model="newSearch.isActive" />
@@ -552,6 +571,19 @@ function formatDate(dateString?: string | null): string {
             optionValue="value"
             class="w-full"
           />
+        </div>
+
+        <div class="form-field">
+          <label for="edit-maxPages">Max pages per source</label>
+          <InputNumber
+            id="edit-maxPages"
+            v-model="editForm.maxPages"
+            :min="1"
+            :max="5"
+            showButtons
+            class="w-full"
+          />
+          <small class="form-hint">Number of result pages to fetch from each source (1-5)</small>
         </div>
 
         <div class="form-field switch-field">
@@ -779,6 +811,12 @@ function formatDate(dateString?: string | null): string {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
+}
+
+.form-hint {
+  color: #64748b;
+  font-size: 0.75rem;
+  margin-top: 0.25rem;
 }
 
 .w-full {

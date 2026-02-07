@@ -107,6 +107,8 @@ export interface SearchParams {
   page?: number;
   /** Results per page */
   resultsPerPage?: number;
+  /** Maximum pages to fetch per source (default: 2, max: 5) */
+  maxPages?: number;
 }
 
 // ============================================================================

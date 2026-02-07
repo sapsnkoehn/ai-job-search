@@ -46,7 +46,7 @@ interface ArbeitsagenturResponse {
  */
 export const defaultArbeitsagenturConfig: Partial<ScraperConfig> = {
   name: 'arbeitsagentur',
-  maxPages: 5,
+  maxPages: 2, // Default to 2 pages for rate limiting
   rateLimit: 0.5, // Be conservative with government API
   retryAttempts: 3,
   timeout: 30000,
@@ -88,9 +88,13 @@ export class ArbeitsagenturScraper extends BaseScraper {
     let pagesScraped = 0;
 
     const resultsPerPage = params.resultsPerPage || 50;
+    const maxPages = this.getEffectiveMaxPages(params.maxPages);
+
+    console.log(`[${this.name}] Starting search with maxPages=${maxPages}`);
 
     try {
-      for (let page = 0; page < this.config.maxPages; page++) {
+      for (let page = 0; page < maxPages; page++) {
+        console.log(`[${this.name}] Fetching page ${page + 1} of ${maxPages}`);
         try {
           const url = this.buildSearchUrl(params, page, resultsPerPage);
           const headers: Record<string, string> = {
@@ -124,18 +128,26 @@ export class ArbeitsagenturScraper extends BaseScraper {
 
           if (page === 0) {
             totalFound = data.maxErgebnisse;
+            console.log(`[${this.name}] Total jobs found: ${totalFound}`);
           }
 
           // Map jobs to our format
           if (data.stellenangebote) {
             const pageJobs = data.stellenangebote.map((job) => this.mapJob(job));
             jobs.push(...pageJobs);
+            console.log(`[${this.name}] Page ${page + 1}: found ${pageJobs.length} jobs`);
           }
           pagesScraped++;
 
           // Check if we've gotten all results
           if (!data.stellenangebote || data.stellenangebote.length < resultsPerPage) {
+            console.log(`[${this.name}] Reached end of results`);
             break;
+          }
+
+          // Delay before next page (except last)
+          if (page < maxPages - 1) {
+            await this.delayBetweenPages(2000); // 2 seconds for government API
           }
         } catch (error) {
           errors.push(
@@ -157,6 +169,8 @@ export class ArbeitsagenturScraper extends BaseScraper {
         )
       );
     }
+
+    console.log(`[${this.name}] Search complete: ${jobs.length} jobs from ${pagesScraped} pages`);
 
     return {
       jobs,

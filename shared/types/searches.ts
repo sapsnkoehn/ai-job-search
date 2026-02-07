@@ -31,6 +31,7 @@ export interface SearchParams {
   salaryMax?: number;
   employmentType?: EmploymentType;
   experienceLevel?: ExperienceLevel;
+  maxPages?: number; // Default 2, max pages to fetch per source
 }
 
 // ============================================================================

@@ -41,7 +41,7 @@ interface AdzunaResponse {
  */
 export const defaultAdzunaConfig: Partial<ScraperConfig> = {
   name: 'adzuna',
-  maxPages: 5,
+  maxPages: 2, // Default to 2 pages for rate limiting
   rateLimit: 1, // 1 request per second
   retryAttempts: 3,
   timeout: 30000,
@@ -91,10 +91,13 @@ export class AdzunaScraper extends BaseScraper {
     let pagesScraped = 0;
 
     const resultsPerPage = params.resultsPerPage || 50;
-    const maxPages = Math.min(this.config.maxPages, 10); // Adzuna max is 10 pages
+    const maxPages = Math.min(this.getEffectiveMaxPages(params.maxPages), 10); // Adzuna max is 10 pages
+
+    console.log(`[${this.name}] Starting search with maxPages=${maxPages}`);
 
     try {
       for (let page = 1; page <= maxPages; page++) {
+        console.log(`[${this.name}] Fetching page ${page} of ${maxPages}`);
         try {
           const url = this.buildSearchUrl(params, page, resultsPerPage);
           const response = await this.fetchWithRetry(url);
@@ -115,16 +118,24 @@ export class AdzunaScraper extends BaseScraper {
 
           if (page === 1) {
             totalFound = data.count;
+            console.log(`[${this.name}] Total jobs found: ${totalFound}`);
           }
 
           // Map Adzuna jobs to our format
           const pageJobs = data.results.map((job) => this.mapJob(job));
           jobs.push(...pageJobs);
           pagesScraped++;
+          console.log(`[${this.name}] Page ${page}: found ${pageJobs.length} jobs`);
 
           // If we got fewer results than expected, we've reached the end
           if (data.results.length < resultsPerPage) {
+            console.log(`[${this.name}] Reached end of results`);
             break;
+          }
+
+          // Delay before next page (except last)
+          if (page < maxPages) {
+            await this.delayBetweenPages(1500);
           }
         } catch (error) {
           errors.push(
@@ -147,6 +158,8 @@ export class AdzunaScraper extends BaseScraper {
         )
       );
     }
+
+    console.log(`[${this.name}] Search complete: ${jobs.length} jobs from ${pagesScraped} pages`);
 
     return {
       jobs,

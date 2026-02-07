@@ -10,12 +10,26 @@ import type {
   ListingStatsResponse,
   UpdateListingRequest,
   UpdateListingResponse,
+  Listing,
 } from '@/types';
 import { apiClient } from './client';
 
 // Re-export types that consumers might need
 export type { UpdateListingRequest as ListingUpdateData };
 export type { BulkUpdateListingsRequest as BulkUpdateData };
+
+// Response type for reclassify endpoint
+export interface ReclassifyResponse {
+  listing: Listing;
+  classification: {
+    score: number;
+    matchReasons: string[];
+    concerns: string[];
+    suggestedTags: string[];
+    summary: string;
+    modelUsed: string;
+  };
+}
 
 // Get paginated listings with filters
 export async function getListings(params: ListListingsQuery = {}): Promise<ListListingsResponse> {
@@ -72,4 +86,9 @@ export async function bulkDelete(ids: string[]): Promise<BulkDeleteListingsRespo
 // Get dashboard stats
 export async function getStats(): Promise<ListingStatsResponse> {
   return apiClient.get<ListingStatsResponse>('/listings/stats');
+}
+
+// Reclassify a single listing
+export async function reclassifyListing(id: string): Promise<ReclassifyResponse> {
+  return apiClient.post<ReclassifyResponse>(`/listings/${id}/reclassify`, {});
 }

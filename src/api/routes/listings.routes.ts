@@ -8,8 +8,10 @@ import { and, asc, count, desc, eq, gte, inArray, like, lte, or, sql } from 'dri
 import { Hono } from 'hono';
 import { db } from '../../db';
 import { type JobSource, type ListingStatus, listings } from '../../db/schema/listings';
+import { userPreferences } from '../../db/schema/user-preferences';
 import { type AuthVariables, authMiddleware } from '../../middleware/auth';
 import { bulkOperationRateLimiter } from '../../middleware/rate-limit';
+import { classificationService } from '../../services/classification.service';
 import {
   bulkDeleteSchema,
   bulkUpdateSchema,
@@ -168,6 +170,121 @@ listingsRoutes.delete(
     return c.json({ deleted: result.length });
   }
 );
+
+// ============================================================================
+// POST /api/listings/:id/reclassify - Reclassify a single listing
+// Must be defined before /:id to avoid route conflicts
+// ============================================================================
+
+listingsRoutes.post('/:id/reclassify', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id');
+
+  // Get the listing
+  const listing = await db.query.listings.findFirst({
+    where: and(eq(listings.id, id), eq(listings.userId, userId)),
+  });
+
+  if (!listing) {
+    return c.json(
+      {
+        error: 'Not Found',
+        message: 'Listing not found',
+        statusCode: 404,
+      },
+      404
+    );
+  }
+
+  // Get user preferences for classification
+  const prefs = await db.query.userPreferences.findFirst({
+    where: eq(userPreferences.userId, userId),
+  });
+
+  // Build preferences input for classification
+  const preferencesInput = {
+    desiredRole: prefs?.desiredRole ?? undefined,
+    desiredTitles: prefs?.desiredTitles ?? undefined,
+    skills: prefs?.skills ?? undefined,
+    yearsExperience: prefs?.yearsExperience ?? undefined,
+    preferredLocation: prefs?.preferredLocation ?? undefined,
+    remotePreference: prefs?.remotePreference ?? undefined,
+    salaryExpectationMin: prefs?.salaryExpectationMin ?? undefined,
+    salaryExpectationMax: prefs?.salaryExpectationMax ?? undefined,
+    salaryCurrency: prefs?.salaryCurrency ?? undefined,
+    preferredCompanySizes: prefs?.preferredCompanySizes ?? undefined,
+    maxCommuteKm: prefs?.maxCommuteKm ?? undefined,
+    willingToRelocate: prefs?.willingToRelocate ?? undefined,
+    educationLevel: prefs?.educationLevel ?? undefined,
+    preferredIndustries: prefs?.preferredIndustries ?? undefined,
+    excludedCompanies: prefs?.excludedCompanies ?? undefined,
+    employmentTypes: prefs?.employmentTypes ?? undefined,
+    careerGoals: prefs?.careerGoals ?? undefined,
+    dealBreakers: prefs?.dealBreakers ?? undefined,
+    niceToHaves: prefs?.niceToHaves ?? undefined,
+    nanoModel: prefs?.nanoModel ?? undefined,
+    fullModel: prefs?.fullModel ?? undefined,
+    nanoThreshold: prefs?.nanoThreshold ?? undefined,
+  };
+
+  // Build listing input for classification
+  const listingInput = {
+    id: listing.id,
+    title: listing.title,
+    company: listing.company,
+    location: listing.location,
+    salary: listing.salary,
+    salaryMin: listing.salaryMin,
+    salaryMax: listing.salaryMax,
+    salaryCurrency: listing.salaryCurrency,
+    description: listing.description,
+    isRemote: listing.isRemote,
+    employmentType: listing.employmentType,
+    experienceLevel: listing.experienceLevel,
+  };
+
+  try {
+    // Run classification directly (skip nano stage for reclassification to always get full analysis)
+    const result = await classificationService.classifyTwoStage(
+      listingInput,
+      preferencesInput,
+      { skipNanoStage: true }
+    );
+
+    // Update the listing with new classification results
+    const [updatedListing] = await db
+      .update(listings)
+      .set({
+        relevanceScore: result.relevanceScore,
+        aiSummary: result.summary,
+        updatedAt: new Date(),
+      })
+      .where(eq(listings.id, id))
+      .returning();
+
+    return c.json({
+      listing: updatedListing,
+      classification: {
+        score: result.relevanceScore,
+        matchReasons: result.matchReasons,
+        concerns: result.concerns,
+        suggestedTags: result.suggestedTags,
+        summary: result.summary,
+        modelUsed: result.modelUsed,
+      },
+    });
+  } catch (error) {
+    console.error(`[ReclassifyEndpoint] Classification failed for listing ${id}:`, error);
+    return c.json(
+      {
+        error: 'Classification Failed',
+        message: error instanceof Error ? error.message : 'Failed to reclassify listing',
+        statusCode: 500,
+      },
+      500
+    );
+  }
+});
 
 // ============================================================================
 // GET /api/listings - List user's job listings

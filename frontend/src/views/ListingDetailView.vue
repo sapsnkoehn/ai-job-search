@@ -22,6 +22,7 @@ const notes = ref('');
 const isEditingNotes = ref(false);
 const isUpdatingStatus = ref(false);
 const isSavingNotes = ref(false);
+const isReclassifying = ref(false);
 
 const statusOptions = [
   { label: 'New', value: 'new' },
@@ -222,6 +223,30 @@ function openOriginalUrl() {
   }
 }
 
+async function handleReclassify() {
+  if (!listing.value) return;
+
+  isReclassifying.value = true;
+  const result = await listingsStore.reclassifyListing(listing.value.id);
+  isReclassifying.value = false;
+
+  if (result) {
+    toast.add({
+      severity: 'success',
+      summary: 'Reclassified',
+      detail: `New match score: ${result.classification.score}%`,
+      life: 3000,
+    });
+  } else {
+    toast.add({
+      severity: 'error',
+      summary: 'Error',
+      detail: 'Failed to reclassify listing',
+      life: 3000,
+    });
+  }
+}
+
 function handleDelete() {
   if (!listing.value) return;
 
@@ -399,6 +424,21 @@ function formatDate(dateString: string): string {
                       <div class="meta-content">
                         <span class="meta-label">Match Score</span>
                         <span class="meta-value match-score">{{ listing.relevanceScore }}%</span>
+                      </div>
+                    </div>
+                    <div class="meta-item reclassify-item">
+                      <i class="pi pi-sync"></i>
+                      <div class="meta-content">
+                        <span class="meta-label">AI Classification</span>
+                        <Button
+                          :label="isReclassifying ? 'Reclassifying...' : 'Reclassify'"
+                          icon="pi pi-sparkles"
+                          size="small"
+                          outlined
+                          :loading="isReclassifying"
+                          :disabled="isReclassifying"
+                          @click="handleReclassify"
+                        />
                       </div>
                     </div>
                   </div>
@@ -706,6 +746,14 @@ function formatDate(dateString: string): string {
 
 .meta-value.match-score {
   color: #10b981;
+}
+
+.reclassify-item .meta-content {
+  gap: 0.5rem;
+}
+
+.reclassify-item :deep(.p-button) {
+  font-size: 0.8125rem;
 }
 
 .capitalize {

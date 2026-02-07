@@ -15,7 +15,7 @@ import type { JobListing, ScraperConfig, ScraperResult, SearchParams } from './t
  */
 export const defaultCareerjetConfig: Partial<ScraperConfig> = {
   name: 'careerjet',
-  maxPages: 5,
+  maxPages: 2, // Default to 2 pages for rate limiting
   rateLimit: 0.33, // 1 request per 3 seconds - be respectful
   retryAttempts: 3,
   timeout: 30000,
@@ -55,8 +55,13 @@ export class CareerjetScraper extends BaseScraper {
     let totalFound = 0;
     let pagesScraped = 0;
 
+    const maxPages = this.getEffectiveMaxPages(params.maxPages);
+
+    console.log(`[${this.name}] Starting search with maxPages=${maxPages}`);
+
     try {
-      for (let page = 1; page <= this.config.maxPages; page++) {
+      for (let page = 1; page <= maxPages; page++) {
+        console.log(`[${this.name}] Fetching page ${page} of ${maxPages}`);
         try {
           const url = this.buildSearchUrl(params, page);
           const response = await this.fetchWithRetry(url, {
@@ -80,16 +85,24 @@ export class CareerjetScraper extends BaseScraper {
           // Get total count on first page
           if (page === 1) {
             totalFound = this.extractTotalCount($);
+            console.log(`[${this.name}] Total jobs found: ${totalFound}`);
           }
 
           // Parse job listings from the page
           const pageJobs = this.parseJobCards($);
           jobs.push(...pageJobs);
           pagesScraped++;
+          console.log(`[${this.name}] Page ${page}: found ${pageJobs.length} jobs`);
 
           // If we found no jobs, stop pagination
           if (pageJobs.length === 0) {
+            console.log(`[${this.name}] Reached end of results`);
             break;
+          }
+
+          // Delay before next page (except last)
+          if (page < maxPages) {
+            await this.delayBetweenPages(2000); // 2 seconds for HTML scraping
           }
         } catch (error) {
           errors.push(
@@ -111,6 +124,8 @@ export class CareerjetScraper extends BaseScraper {
         )
       );
     }
+
+    console.log(`[${this.name}] Search complete: ${jobs.length} jobs from ${pagesScraped} pages`);
 
     return {
       jobs,

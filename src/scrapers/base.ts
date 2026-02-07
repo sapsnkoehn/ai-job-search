@@ -72,6 +72,25 @@ export abstract class BaseScraper implements IScraper {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  /**
+   * Delay between page requests for rate limiting
+   * Default delay is 1500ms (1.5 seconds)
+   */
+  protected async delayBetweenPages(delayMs = 1500): Promise<void> {
+    console.log(`[${this.name}] Waiting ${delayMs}ms before next page...`);
+    await this.sleep(delayMs);
+  }
+
+  /**
+   * Get the effective max pages for a search
+   * Uses search params maxPages if provided, otherwise falls back to config
+   * Enforces minimum of 1 and maximum of 5 pages
+   */
+  protected getEffectiveMaxPages(paramsMaxPages?: number): number {
+    const maxPages = paramsMaxPages ?? this.config.maxPages ?? 2;
+    return Math.min(Math.max(maxPages, 1), 5);
+  }
+
   // ============================================================================
   // Fetch with Retry
   // ============================================================================
