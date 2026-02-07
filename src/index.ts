@@ -3,16 +3,67 @@
  * Entry point for the Bun server
  */
 
+import { eq } from 'drizzle-orm';
+import { hashPassword } from './auth/password';
 import { config } from './config';
-import { checkDatabaseHealth, closeDatabase } from './db';
+import { checkDatabaseHealth, closeDatabase, db } from './db';
+import { users } from './db/schema';
 import { initializeJobSystem, shutdownJobSystem } from './jobs';
 import { stopRateLimitCleanup } from './middleware';
 import { app } from './server';
+import { generateId } from './utils';
+
+/**
+ * Initialize admin user from environment variables
+ * Creates the initial admin user if none exists and credentials are provided
+ */
+async function initializeAdmin(): Promise<void> {
+  const adminEmail = config.initialAdmin.email;
+  const adminPassword = config.initialAdmin.password;
+
+  if (!adminEmail || !adminPassword) {
+    return; // No initial admin configured
+  }
+
+  try {
+    // Check if any admin exists
+    const existingAdmin = await db.select().from(users).where(eq(users.role, 'admin')).limit(1);
+
+    if (existingAdmin.length > 0) {
+      console.log('[Init] Admin user already exists, skipping creation');
+      return;
+    }
+
+    // Check if user with this email exists
+    const existingUser = await db.select().from(users).where(eq(users.email, adminEmail)).limit(1);
+
+    if (existingUser.length > 0) {
+      // Promote existing user to admin
+      await db.update(users).set({ role: 'admin' }).where(eq(users.email, adminEmail));
+      console.log(`[Init] Promoted existing user ${adminEmail} to admin`);
+      return;
+    }
+
+    // Create new admin user
+    const passwordHash = await hashPassword(adminPassword);
+    await db.insert(users).values({
+      id: generateId(),
+      email: adminEmail,
+      passwordHash,
+      displayName: 'Admin',
+      role: 'admin',
+    });
+
+    console.log(`[Init] Created initial admin user: ${adminEmail}`);
+  } catch (error) {
+    console.error('[Init] Failed to initialize admin user:', error);
+  }
+}
 
 /**
  * Start the server
  */
-function startServer(): void {
+async function startServer(): Promise<void> {
   // Check database health before starting
   const dbHealthy = checkDatabaseHealth();
   if (!dbHealthy) {
@@ -21,6 +72,9 @@ function startServer(): void {
   }
 
   console.log('Database connection established');
+
+  // Initialize admin user if configured
+  await initializeAdmin();
 
   // Initialize the job queue system
   initializeJobSystem({

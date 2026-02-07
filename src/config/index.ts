@@ -48,6 +48,10 @@ const envSchema = z.object({
 
   // CORS
   CORS_ORIGINS: z.string().optional(),
+
+  // Initial Admin
+  INITIAL_ADMIN_EMAIL: z.string().email().optional(),
+  INITIAL_ADMIN_PASSWORD: z.string().min(8).optional(),
 });
 
 /**
@@ -76,6 +80,10 @@ function loadConfig() {
   return {
     ...config,
     SESSION_SECRET: sessionSecret,
+    initialAdmin: {
+      email: config.INITIAL_ADMIN_EMAIL,
+      password: config.INITIAL_ADMIN_PASSWORD,
+    },
   };
 }
 

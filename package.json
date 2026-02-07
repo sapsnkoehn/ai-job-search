@@ -21,7 +21,8 @@
     "db:migrate:dev": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
-    "seed": "bun run scripts/seed.ts"
+    "seed": "bun run scripts/seed.ts",
+    "admin:promote": "bun run scripts/promote-admin.ts"
   },
   "dependencies": {
     "@hono/zod-validator": "^0.4.1",
