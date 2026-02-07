@@ -306,6 +306,8 @@ export class ClassificationService {
     // Very simple prompt - nano models struggle with complex instructions
     return `Job filter. Candidate wants: ${desiredRole}. Skills: ${skills}.
 
+IMPORTANT: Respond in the same language as the job listing. If the job is in German, respond in German. If in English, respond in English.
+
 Reply with ONLY this JSON (no other text):
 {"relevant":true,"confidence":0.8,"reason":"matches role"}
 
@@ -576,6 +578,8 @@ OR
    */
   private buildFullSystemPrompt(): string {
     return `You are a job matching expert. Analyze this job listing against the candidate's complete profile.
+
+IMPORTANT: Your response (summary, matchReasons, concerns) must be in the SAME LANGUAGE as the job listing. If the job description is in German, write your summary, matchReasons, and concerns in German. If in English, respond in English. Match the language of the job description.
 
 Analyze and respond with JSON:
 {
